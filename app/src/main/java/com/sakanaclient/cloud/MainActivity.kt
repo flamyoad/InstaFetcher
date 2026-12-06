@@ -24,6 +24,7 @@ import com.sakanaclient.cloud.ui.screens.downloads.DownloadFailuresScreen
 import com.sakanaclient.cloud.ui.screens.home.HomeScreen
 import com.sakanaclient.cloud.ui.screens.settings.SettingsScreen
 import com.sakanaclient.cloud.ui.theme.SakanaClientTheme
+import com.sakanaclient.cloud.util.InstagramUrlParser
 
 class MainActivity : ComponentActivity() {
     
@@ -31,6 +32,8 @@ class MainActivity : ComponentActivity() {
         private const val TAG = "MainActivity"
     }
     
+    private var sharedStoryUrl by mutableStateOf<String?>(null)
+
     private val notificationPermissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestPermission()
     ) { isGranted ->
@@ -45,7 +48,7 @@ class MainActivity : ComponentActivity() {
         requestNotificationPermission()
         
         // Handle shared URL from intent - start download silently and finish
-        if (handleShareIntent(intent)) {
+        if (savedInstanceState == null && handleShareIntent(intent)) {
             // Share intent handled - finish activity to stay silent
             finish()
             return
@@ -60,9 +63,13 @@ class MainActivity : ComponentActivity() {
                     modifier = Modifier.fillMaxSize(),
                     color = MaterialTheme.colorScheme.background
                 ) {
-                    when (currentScreen) {
+                    when (if (sharedStoryUrl != null) "home" else currentScreen) {
                         "home" -> HomeScreen(
-                            sharedUrl = null,
+                            sharedUrl = sharedStoryUrl,
+                            onSharedUrlHandled = {
+                                currentScreen = "home"
+                                sharedStoryUrl = null
+                            },
                             onNavigateToSettings = { currentScreen = "settings" }
                         )
                         "settings" -> SettingsScreen(
@@ -108,7 +115,12 @@ class MainActivity : ComponentActivity() {
             Log.d(TAG, "handleShareIntent: sharedText=$sharedText")
             
             if (!sharedText.isNullOrBlank()) {
-                // Start download service with shared text
+                val parser = InstagramUrlParser()
+                val onlyUrl = parser.extractAllInstagramUrls(sharedText).singleOrNull()
+                if (onlyUrl != null && parser.extractStoryInfo(onlyUrl) != null) {
+                    sharedStoryUrl = onlyUrl
+                    return false
+                }
                 DownloadService.startDownloadFromSharedText(this, sharedText)
                 return true
             }

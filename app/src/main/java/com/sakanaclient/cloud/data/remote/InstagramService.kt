@@ -12,6 +12,7 @@ import io.ktor.client.statement.bodyAsText
 import io.ktor.http.HttpHeaders
 import kotlinx.coroutines.CancellationException
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.boolean
 import kotlinx.serialization.json.contentOrNull
@@ -83,7 +84,7 @@ class InstagramService(
         if (mediaUrl.isNullOrBlank()) {
             throw IllegalStateException("Instagram returned no downloadable media for this story")
         }
-        return story
+        return story.copy(isStory = true)
     }
 
     /**
@@ -580,7 +581,7 @@ class InstagramService(
         // For API responses, image_versions2 contains candidates sorted by resolution
         // Get the highest resolution candidate (usually first, but verify by width)
         if (displayUrl.isNullOrEmpty()) {
-            val candidates = media["image_versions2"]?.jsonObject?.get("candidates")?.jsonArray
+            val candidates = (media["image_versions2"] as? JsonObject)?.get("candidates") as? JsonArray
             if (candidates != null && candidates.isNotEmpty()) {
                 // Find the highest resolution candidate
                 var maxWidth = 0
@@ -599,7 +600,7 @@ class InstagramService(
         
         // Fallback to display_resources for highest resolution
         if (displayUrl.isNullOrEmpty()) {
-            val displayResources = media["display_resources"]?.jsonArray
+            val displayResources = media["display_resources"] as? JsonArray
             if (displayResources != null && displayResources.isNotEmpty()) {
                 // Get the last one (highest resolution)
                 val highRes = displayResources.lastOrNull()?.jsonObject
@@ -614,7 +615,7 @@ class InstagramService(
         // Extract video URL
         var videoUrl = media["video_url"]?.jsonPrimitive?.contentOrNull
         if (videoUrl.isNullOrEmpty()) {
-            val videoVersions = media["video_versions"]?.jsonArray
+            val videoVersions = media["video_versions"] as? JsonArray
             if (videoVersions != null && videoVersions.isNotEmpty()) {
                 // Find the highest quality video
                 var maxVideoWidth = 0
@@ -634,23 +635,21 @@ class InstagramService(
             ?: media["media_type"]?.jsonPrimitive?.contentOrNull?.let { it == "2" }
             ?: (videoUrl != null)
         
-        val caption = media["edge_media_to_caption"]
-            ?.jsonObject?.get("edges")
-            ?.jsonArray?.firstOrNull()
-            ?.jsonObject?.get("node")
-            ?.jsonObject?.get("text")
-            ?.jsonPrimitive?.contentOrNull
-            ?: media["caption"]?.jsonObject?.get("text")?.jsonPrimitive?.contentOrNull
+        val captionEdges = (media["edge_media_to_caption"] as? JsonObject)?.get("edges") as? JsonArray
+        val captionEdge = captionEdges?.firstOrNull() as? JsonObject
+        val captionNode = captionEdge?.get("node") as? JsonObject
+        val caption = captionNode?.get("text")?.jsonPrimitive?.contentOrNull
+            ?: (media["caption"] as? JsonObject)?.get("text")?.jsonPrimitive?.contentOrNull
         
         val timestamp = media["taken_at_timestamp"]?.jsonPrimitive?.longOrNull
             ?: media["taken_at"]?.jsonPrimitive?.longOrNull
         
-        val owner = media["owner"]?.jsonObject ?: media["user"]?.jsonObject
+        val owner = (media["owner"] as? JsonObject) ?: (media["user"] as? JsonObject)
         val ownerUsername = owner?.get("username")?.jsonPrimitive?.contentOrNull
         
         // Handle carousel posts - check both edge_sidecar_to_children (GraphQL) and carousel_media (API)
-        val sidecarChildren = media["edge_sidecar_to_children"]?.jsonObject?.get("edges")?.jsonArray
-        val carouselMedia = media["carousel_media"]?.jsonArray
+        val sidecarChildren = (media["edge_sidecar_to_children"] as? JsonObject)?.get("edges") as? JsonArray
+        val carouselMedia = media["carousel_media"] as? JsonArray
         val isCarousel = (sidecarChildren != null && sidecarChildren.isNotEmpty()) ||
                          (carouselMedia != null && carouselMedia.isNotEmpty())
         

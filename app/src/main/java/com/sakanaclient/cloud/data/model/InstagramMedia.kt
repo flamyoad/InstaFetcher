@@ -21,8 +21,16 @@ data class InstagramMedia(
      * Indicates if only a low-resolution thumbnail could be retrieved.
      * This happens when the embed is disabled for the post.
      */
-    val isLowResolution: Boolean = false
-)
+    val isLowResolution: Boolean = false,
+    val isStory: Boolean = false
+) {
+    val storyPreviewImageUrl: String?
+        get() = if (isStory && mediaType == MediaType.VIDEO) {
+            displayUrl.takeIf { it.isNotBlank() } ?: thumbnailUrl?.takeIf { it.isNotBlank() }
+        } else {
+            null
+        }
+}
 
 @Serializable
 data class CarouselItem(

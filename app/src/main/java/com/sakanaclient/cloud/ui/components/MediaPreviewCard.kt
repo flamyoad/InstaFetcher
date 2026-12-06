@@ -56,6 +56,7 @@ fun MediaPreviewCard(
     downloadProgress: DownloadProgress,
     onDownloadClick: () -> Unit,
     onDownloadAllClick: () -> Unit,
+    onDownloadPreviewClick: () -> Unit,
     onDownloadItemClick: (Int) -> Unit,
     onClearClick: () -> Unit,
     modifier: Modifier = Modifier
@@ -107,7 +108,7 @@ fun MediaPreviewCard(
             } else {
                 // Single media preview
                 SingleMediaPreview(
-                    imageUrl = media.displayUrl,
+                    imageUrl = media.storyPreviewImageUrl ?: media.displayUrl,
                     isVideo = media.mediaType == MediaType.VIDEO
                 )
             }
@@ -174,6 +175,16 @@ fun MediaPreviewCard(
                         Spacer(modifier = Modifier.width(4.dp))
                         Text("All (${media.carouselMedia.size})")
                     }
+                }
+            }
+
+            if (media.storyPreviewImageUrl != null) {
+                OutlinedButton(
+                    onClick = onDownloadPreviewClick,
+                    modifier = Modifier.fillMaxWidth(),
+                    enabled = !downloadProgress.isPending
+                ) {
+                    Text("Download Preview Image")
                 }
             }
         }

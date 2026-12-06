@@ -31,6 +31,7 @@ import org.koin.androidx.compose.koinViewModel
 fun HomeScreen(
     sharedUrl: String?,
     onNavigateToSettings: () -> Unit = {},
+    onSharedUrlHandled: () -> Unit = {},
     viewModel: HomeViewModel = koinViewModel()
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
@@ -50,16 +51,14 @@ fun HomeScreen(
     val permissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission()
     ) { isGranted ->
-        viewModel.onEvent(HomeEvent.DismissPermissionDialog)
-        if (isGranted) {
-            viewModel.onEvent(HomeEvent.DownloadMedia)
-        }
+        viewModel.onEvent(HomeEvent.StoragePermissionResult(isGranted))
     }
     
     // Process shared URL on first composition
     LaunchedEffect(sharedUrl) {
         if (!sharedUrl.isNullOrBlank()) {
             viewModel.processSharedUrl(sharedUrl)
+            onSharedUrlHandled()
         }
     }
     
@@ -91,7 +90,6 @@ fun HomeScreen(
             confirmButton = {
                 TextButton(
                     onClick = {
-                        viewModel.onEvent(HomeEvent.DismissPermissionDialog)
                         val permission = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                             Manifest.permission.READ_MEDIA_IMAGES
                         } else {
@@ -214,6 +212,7 @@ fun HomeScreen(
                     media = media,
                     downloadProgress = uiState.downloadProgress,
                     onDownloadClick = { viewModel.onEvent(HomeEvent.DownloadMedia) },
+                    onDownloadPreviewClick = { viewModel.onEvent(HomeEvent.DownloadPreviewImage) },
                     onDownloadAllClick = { viewModel.onEvent(HomeEvent.DownloadAllCarouselItems) },
                     onDownloadItemClick = { index -> viewModel.onEvent(HomeEvent.DownloadCarouselItem(index)) },
                     onClearClick = { viewModel.onEvent(HomeEvent.ClearMedia) }

@@ -38,6 +38,7 @@ class HomeViewModel(
     private val _uiState = MutableStateFlow(HomeUiState())
     val uiState: StateFlow<HomeUiState> = _uiState.asStateFlow()
     private var latestDownloadRequest = 0L
+    private var pendingPermissionDownload: (() -> Unit)? = null
     
     init {
         // Check login status on init
@@ -59,11 +60,21 @@ class HomeViewModel(
             }
             is HomeEvent.FetchMedia -> fetchMedia()
             is HomeEvent.DownloadMedia -> downloadCurrentMedia()
+            is HomeEvent.DownloadPreviewImage -> downloadCurrentMedia(previewImage = true)
             is HomeEvent.DownloadCarouselItem -> downloadCarouselItem(event.index)
             is HomeEvent.DownloadAllCarouselItems -> downloadAllCarouselItems()
             is HomeEvent.ClearError -> _uiState.update { it.copy(error = null) }
             is HomeEvent.ClearMedia -> _uiState.update { it.copy(media = null, mediaUrl = null, downloadProgress = DownloadProgress.Idle) }
-            is HomeEvent.DismissPermissionDialog -> _uiState.update { it.copy(showPermissionDialog = false) }
+            is HomeEvent.DismissPermissionDialog -> {
+                pendingPermissionDownload = null
+                _uiState.update { it.copy(showPermissionDialog = false) }
+            }
+            is HomeEvent.StoragePermissionResult -> {
+                val download = pendingPermissionDownload
+                pendingPermissionDownload = null
+                _uiState.update { it.copy(showPermissionDialog = false) }
+                if (event.granted) download?.invoke()
+            }
             is HomeEvent.RequestPermission -> _uiState.update { it.copy(showPermissionDialog = true) }
             is HomeEvent.RefreshLoginStatus -> refreshLoginStatus()
             is HomeEvent.ShowLogoutDialog -> _uiState.update { it.copy(showLogoutDialog = true) }
@@ -140,25 +151,19 @@ class HomeViewModel(
         }
     }
 
-    private fun downloadCurrentMedia() {
+    private fun downloadCurrentMedia(previewImage: Boolean = false) {
         val media = _uiState.value.media ?: return
-        
+        val imageUrl = if (previewImage) media.storyPreviewImageUrl ?: return else media.displayUrl
+
         enqueueDownload(media) { url ->
-            
-            val filename = "instagram_${media.shortcode}_${System.currentTimeMillis()}"
-            
-            val result = when (media.mediaType) {
-                MediaType.VIDEO -> {
-                    media.videoUrl?.let { downloadMediaUseCase.downloadVideo(it, filename) }
-                        ?: DownloadResult.Error("No video URL available")
-                }
-                MediaType.IMAGE -> {
-                    downloadMediaUseCase.downloadImage(media.displayUrl, filename)
-                }
-                MediaType.CAROUSEL -> {
-                    // Download first item for single download, or prompt for all
-                    downloadMediaUseCase.downloadImage(media.displayUrl, filename)
-                }
+            val suffix = if (previewImage) "_preview" else ""
+            val filename = "instagram_${media.shortcode}${suffix}_${System.currentTimeMillis()}"
+
+            val result = if (media.mediaType == MediaType.VIDEO && !previewImage) {
+                media.videoUrl?.let { downloadMediaUseCase.downloadVideo(it, filename) }
+                    ?: DownloadResult.Error("No video URL available")
+            } else {
+                downloadMediaUseCase.downloadImage(imageUrl, filename)
             }
             
             when (result) {
@@ -251,6 +256,9 @@ class HomeViewModel(
 
     private fun enqueueDownload(media: InstagramMedia, download: suspend (String?) -> DownloadProgress) {
         if (!hasStoragePermission()) {
+            pendingPermissionDownload = {
+                if (_uiState.value.media === media) enqueueDownload(media, download)
+            }
             _uiState.update { it.copy(showPermissionDialog = true) }
             return
         }
