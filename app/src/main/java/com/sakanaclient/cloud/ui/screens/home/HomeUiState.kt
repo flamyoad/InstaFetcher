@@ -9,6 +9,7 @@ data class HomeUiState(
     val urlInput: String = "",
     val isLoading: Boolean = false,
     val media: InstagramMedia? = null,
+    val mediaUrl: String? = null,
     val error: String? = null,
     val downloadProgress: DownloadProgress = DownloadProgress.Idle,
     val showPermissionDialog: Boolean = false,
@@ -17,7 +18,10 @@ data class HomeUiState(
 )
 
 sealed class DownloadProgress {
+    val isPending: Boolean get() = this is Queued || this is Downloading
+
     data object Idle : DownloadProgress()
+    data object Queued : DownloadProgress()
     data object Downloading : DownloadProgress()
     data class Success(val message: String) : DownloadProgress()
     data class Error(val message: String) : DownloadProgress()

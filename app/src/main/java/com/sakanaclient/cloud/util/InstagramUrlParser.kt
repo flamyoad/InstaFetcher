@@ -19,7 +19,7 @@ class InstagramUrlParser {
         
         // Matches Instagram story URLs
         private val INSTAGRAM_STORY_REGEX = Regex(
-            """(?:https?://)?(?:www\.)?instagram\.com/stories/([^/]+)/(\d+)/?"""
+            """(?:https?://)?(?:www\.)?instagram\.com/stories/(?!highlights/)([A-Za-z0-9._]+)/(\d+)(?![A-Za-z0-9_-])/?"""
         )
     }
 
@@ -82,19 +82,11 @@ class InstagramUrlParser {
      * Useful when multiple links are shared at once.
      */
     fun extractAllInstagramUrls(text: String): List<String> {
-        val urls = mutableSetOf<String>() // Use set to avoid duplicates
-        
-        // Find all post/reel/tv URLs
-        INSTAGRAM_URL_REGEX.findAll(text).forEach { match ->
-            urls.add(match.value)
-        }
-        
-        // Find all story URLs
-        INSTAGRAM_STORY_REGEX.findAll(text).forEach { match ->
-            urls.add(match.value)
-        }
-        
-        return urls.toList()
+        return (INSTAGRAM_URL_REGEX.findAll(text) + INSTAGRAM_STORY_REGEX.findAll(text))
+            .sortedBy { it.range.first }
+            .map { it.value }
+            .distinct()
+            .toList()
     }
 
     /**

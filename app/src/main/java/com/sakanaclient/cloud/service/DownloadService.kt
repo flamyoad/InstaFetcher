@@ -15,26 +15,28 @@ import android.util.Log
 import android.widget.Toast
 import androidx.core.app.NotificationCompat
 import com.sakanaclient.cloud.MainActivity
+import com.sakanaclient.cloud.data.local.DownloadFailureLog
 import com.sakanaclient.cloud.data.model.InstagramMedia
 import com.sakanaclient.cloud.data.model.MediaResult
 import com.sakanaclient.cloud.data.model.MediaType
 import com.sakanaclient.cloud.domain.usecase.DownloadMediaUseCase
+import com.sakanaclient.cloud.domain.usecase.DownloadQueue
 import com.sakanaclient.cloud.domain.usecase.DownloadResult
 import com.sakanaclient.cloud.domain.usecase.ExtractMediaUrlUseCase
 import com.sakanaclient.cloud.util.InstagramUrlParser
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.sync.withLock
 import org.koin.android.ext.android.inject
 import java.util.concurrent.atomic.AtomicInteger
 
 /**
  * Foreground service for downloading Instagram media with progress notifications.
- * Supports multiple concurrent downloads.
+ * Queues downloads in submission order.
  */
 class DownloadService : Service() {
 
@@ -84,17 +86,19 @@ class DownloadService : Service() {
     
     private val extractMediaUrlUseCase: ExtractMediaUrlUseCase by inject()
     private val downloadMediaUseCase: DownloadMediaUseCase by inject()
+    private val failureLog: DownloadFailureLog by inject()
     private val urlParser: InstagramUrlParser by inject()
     private val downloadPreferences: com.sakanaclient.cloud.data.local.DownloadPreferences by inject()
     
-    private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val activeDownloads = mutableMapOf<Int, DownloadTask>()
-    private val downloadMutex = Mutex()
     private val notificationIdCounter = AtomicInteger(NOTIFICATION_ID_OFFSET)
     
+    private var latestStartId = 0
     private var totalDownloads = 0
     private var completedDownloads = 0
     private var failedDownloads = 0
+    private var partialDownloads = 0
     
     private lateinit var notificationManager: NotificationManager
     
@@ -113,8 +117,7 @@ class DownloadService : Service() {
         FETCHING,
         DOWNLOADING,
         COMPLETED,
-        FAILED,
-        CANCELLED
+        FAILED
     }
     
     override fun onCreate() {
@@ -126,6 +129,7 @@ class DownloadService : Service() {
     override fun onBind(intent: Intent?): IBinder? = null
     
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        latestStartId = startId
         when (intent?.action) {
             ACTION_START_DOWNLOAD -> {
                 // Start as foreground service immediately
@@ -159,6 +163,8 @@ class DownloadService : Service() {
             }
             ACTION_CANCEL_ALL -> {
                 cancelAllDownloads()
+                stopForeground(STOP_FOREGROUND_REMOVE)
+                stopSelf(startId)
             }
         }
         
@@ -166,33 +172,27 @@ class DownloadService : Service() {
     }
     
     private fun processUrls(urls: List<String>) {
-        serviceScope.launch {
-            downloadMutex.withLock {
-                totalDownloads += urls.size
-            }
-            updateSummaryNotification()
-            
-            urls.forEach { url ->
-                val shortcode = urlParser.extractShortcode(url) ?: url.takeLast(11)
-                val notificationId = notificationIdCounter.getAndIncrement()
-                
-                val task = DownloadTask(
-                    id = notificationId,
-                    url = url,
-                    shortcode = shortcode
-                )
-                
-                downloadMutex.withLock {
-                    activeDownloads[notificationId] = task
-                }
-                
-                task.job = serviceScope.launch {
-                    processDownload(task)
-                }
+        totalDownloads += urls.size
+        updateSummaryNotification()
+
+        val tasks = urls.map { url ->
+            DownloadTask(
+                id = notificationIdCounter.getAndIncrement(),
+                url = url,
+                shortcode = urlParser.extractShortcode(url) ?: url.takeLast(11)
+            )
+        }
+        tasks.forEach { task ->
+            activeDownloads[task.id] = task
+            showDownloadNotification(task)
+        }
+        tasks.forEach { task ->
+            task.job = serviceScope.launch {
+                DownloadQueue.run { processDownload(task) }
             }
         }
     }
-    
+
     private suspend fun processDownload(task: DownloadTask) {
         try {
             // Update status to fetching
@@ -211,9 +211,12 @@ class DownloadService : Service() {
                     onDownloadFailed(task)
                 }
                 is MediaResult.Loading -> {
-                    // Shouldn't happen in this context
+                    updateTaskStatus(task, DownloadStatus.FAILED, "Media info unavailable")
+                    onDownloadFailed(task)
                 }
             }
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             Log.e(TAG, "Error processing download", e)
             updateTaskStatus(task, DownloadStatus.FAILED, e.message ?: "Unknown error")
@@ -260,7 +263,10 @@ class DownloadService : Service() {
                     
                     when (downloadResult) {
                         is DownloadResult.Success -> successCount++
-                        is DownloadResult.Error -> failCount++
+                        is DownloadResult.Error -> {
+                            failCount++
+                            failureLog.record(task.url, "Item ${index + 1}: ${downloadResult.message}")
+                        }
                     }
                 }
                 
@@ -271,10 +277,10 @@ class DownloadService : Service() {
                         "$successCount saved, $failCount failed"
                     }
                     updateTaskStatus(task, DownloadStatus.COMPLETED, message)
-                    onDownloadCompleted(task, isLowRes)
+                    onDownloadCompleted(task, isLowRes, partial = failCount > 0)
                 } else {
                     updateTaskStatus(task, DownloadStatus.FAILED, "Failed to download carousel")
-                    onDownloadFailed(task)
+                    onDownloadFailed(task, record = total == 0)
                 }
             }
             MediaType.VIDEO -> {
@@ -319,35 +325,40 @@ class DownloadService : Service() {
         }
     }
     
-    private suspend fun updateTaskStatus(task: DownloadTask, status: DownloadStatus, message: String) {
-        downloadMutex.withLock {
-            task.status = status
-            task.message = message
-        }
+    private fun updateTaskStatus(task: DownloadTask, status: DownloadStatus, message: String) {
+        task.status = status
+        task.message = message
     }
     
-    private suspend fun onDownloadCompleted(task: DownloadTask, isLowResolution: Boolean = false) {
+    private fun onDownloadCompleted(
+        task: DownloadTask,
+        isLowResolution: Boolean,
+        partial: Boolean = false
+    ) {
         Log.d(TAG, "Download completed: ${task.shortcode}, isLowRes: $isLowResolution")
-        downloadMutex.withLock {
+        activeDownloads.remove(task.id)
+        if (partial) {
+            partialDownloads++
+        } else {
             completedDownloads++
         }
         showCompletedNotification(task)
         
-        val toastMessage = if (isLowResolution) {
-            "Download completed (low-res: embed disabled for this post)"
-        } else {
-            "Download completed!"
+        val toastMessage = when {
+            partial -> task.message
+            isLowResolution -> "Download completed (low-res: embed disabled for this post)"
+            else -> "Download completed!"
         }
         showToast(toastMessage)
         updateSummaryNotification()
         stopSelfIfDone()
     }
     
-    private suspend fun onDownloadFailed(task: DownloadTask) {
+    private suspend fun onDownloadFailed(task: DownloadTask, record: Boolean = true) {
+        if (record) failureLog.record(task.url, task.message)
         Log.e(TAG, "Download failed: ${task.shortcode} - ${task.message}")
-        downloadMutex.withLock {
-            failedDownloads++
-        }
+        activeDownloads.remove(task.id)
+        failedDownloads++
         showFailedNotification(task)
         updateSummaryNotification()
         stopSelfIfDone()
@@ -360,41 +371,34 @@ class DownloadService : Service() {
     }
     
     private fun stopSelfIfDone() {
-        serviceScope.launch {
-            downloadMutex.withLock {
-                if (completedDownloads + failedDownloads >= totalDownloads && totalDownloads > 0) {
-                    Log.d(TAG, "All downloads done. Completed: $completedDownloads, Failed: $failedDownloads")
-                    
-                    // Show final summary notification
-                    showFinalSummaryNotification()
-                    
-                    // Stop service
-                    stopForeground(STOP_FOREGROUND_REMOVE)
-                    stopSelf()
-                }
-            }
-        }
-    }
-    
-    private fun cancelAllDownloads() {
-        serviceScope.launch {
-            downloadMutex.withLock {
-                activeDownloads.values.forEach { task ->
-                    task.job?.cancel()
-                    task.status = DownloadStatus.CANCELLED
-                }
-                activeDownloads.clear()
-            }
+        if (activeDownloads.isEmpty() && stopSelfResult(latestStartId)) {
             stopForeground(STOP_FOREGROUND_REMOVE)
-            stopSelf()
+            if (totalDownloads > 0) showFinalSummaryNotification()
+            totalDownloads = 0
+            completedDownloads = 0
+            failedDownloads = 0
+            partialDownloads = 0
         }
     }
-    
-    override fun onDestroy() {
-        super.onDestroy()
-        cancelAllDownloads()
+
+    private fun cancelAllDownloads() {
+        activeDownloads.values.forEach { task ->
+            task.job?.cancel()
+            notificationManager.cancel(task.id)
+        }
+        activeDownloads.clear()
+        totalDownloads = 0
+        completedDownloads = 0
+        failedDownloads = 0
+        partialDownloads = 0
     }
-    
+
+    override fun onDestroy() {
+        cancelAllDownloads()
+        serviceScope.cancel()
+        super.onDestroy()
+    }
+
     // ========== Notification Methods ==========
     
     private fun createNotificationChannel() {
@@ -431,7 +435,7 @@ class DownloadService : Service() {
         
         val progressText = when {
             totalDownloads == 0 -> "Preparing downloads..."
-            else -> "Downloading: ${completedDownloads + failedDownloads}/$totalDownloads"
+            else -> "Downloading: ${completedDownloads + failedDownloads + partialDownloads}/$totalDownloads"
         }
         
         return NotificationCompat.Builder(this, NOTIFICATION_CHANNEL_ID)
@@ -441,7 +445,7 @@ class DownloadService : Service() {
             .setOngoing(true)
             .setContentIntent(pendingIntent)
             .addAction(android.R.drawable.ic_delete, "Cancel All", cancelPendingIntent)
-            .setProgress(totalDownloads, completedDownloads + failedDownloads, totalDownloads == 0)
+            .setProgress(totalDownloads, completedDownloads + failedDownloads + partialDownloads, totalDownloads == 0)
             .setGroup("downloads")
             .setGroupSummary(true)
             .build()
@@ -511,6 +515,7 @@ class DownloadService : Service() {
     
     private fun showFinalSummaryNotification() {
         val message = when {
+            partialDownloads > 0 -> "$completedDownloads completed, $partialDownloads partial, $failedDownloads failed"
             failedDownloads == 0 && completedDownloads > 0 -> 
                 "All $completedDownloads downloads completed!"
             completedDownloads == 0 && failedDownloads > 0 -> 
@@ -523,7 +528,7 @@ class DownloadService : Service() {
             .setContentTitle("SakanaClient")
             .setContentText(message)
             .setSmallIcon(
-                if (failedDownloads == 0) android.R.drawable.stat_sys_download_done
+                if (failedDownloads == 0 && partialDownloads == 0) android.R.drawable.stat_sys_download_done
                 else android.R.drawable.stat_notify_error
             )
             .setOngoing(false)

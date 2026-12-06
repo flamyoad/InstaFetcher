@@ -5,6 +5,7 @@ import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.os.Build
+import android.net.Uri
 import android.os.Environment
 import android.provider.MediaStore
 import android.util.Log
@@ -13,14 +14,16 @@ import io.ktor.client.request.get
 import io.ktor.client.request.headers
 import io.ktor.client.statement.bodyAsChannel
 import io.ktor.http.HttpHeaders
+import io.ktor.http.isSuccess
 import io.ktor.utils.io.jvm.javaio.toInputStream
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
-import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileOutputStream
-import java.io.InputStream
+import java.io.IOException
+import java.io.OutputStream
 
 /**
  * Use case for downloading media and saving to device storage.
@@ -53,6 +56,10 @@ class DownloadMediaUseCase(
                 }
             }
             
+            if (!response.status.isSuccess()) {
+                return@withContext DownloadResult.Error("Image download failed (HTTP ${response.status.value})")
+            }
+
             // Read all bytes first to ensure we have the full content
             val channel = response.bodyAsChannel()
             val buffer = ByteArrayOutputStream()
@@ -66,14 +73,13 @@ class DownloadMediaUseCase(
                 return@withContext DownloadResult.Error("Downloaded 0 bytes - URL may be invalid or expired", null)
             }
             
-            // Save to gallery using appropriate method based on API level
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                saveImageToMediaStoreQ(ByteArrayInputStream(bytes), filename)
-            } else {
-                saveImageToExternalStorage(ByteArrayInputStream(bytes), filename)
+            saveMedia(filename, isVideo = false) { output ->
+                writeImage(bytes, output)
             }
-            
+
             DownloadResult.Success(filename)
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             Log.e(TAG, "Failed to download image", e)
             DownloadResult.Error("Failed to download: ${e.message}", e)
@@ -91,144 +97,117 @@ class DownloadMediaUseCase(
                 }
             }
             
-            val inputStream = response.bodyAsChannel().toInputStream()
-            
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                saveVideoToMediaStoreQ(inputStream, filename)
-            } else {
-                saveVideoToExternalStorage(inputStream, filename)
+            if (!response.status.isSuccess()) {
+                return@withContext DownloadResult.Error("Video download failed (HTTP ${response.status.value})")
             }
-            
+
+            response.bodyAsChannel().toInputStream().use { input ->
+                saveMedia(filename, isVideo = true) { output -> input.copyTo(output) }
+            }
+
             DownloadResult.Success(filename)
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             DownloadResult.Error("Failed to download video: ${e.message}", e)
         }
     }
 
-    /**
-     * Saves image using MediaStore API for Android 10+.
-     */
-    private fun saveImageToMediaStoreQ(inputStream: InputStream, filename: String) {
-        // Read all bytes
-        val bytes = inputStream.readBytes()
-        Log.d(TAG, "Saving ${bytes.size} bytes to MediaStore")
-        
-        // Try to decode to check if it's a valid image
+    private fun writeImage(bytes: ByteArray, output: OutputStream) {
         val bitmap = BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
-        
-        val contentValues = ContentValues().apply {
-            put(MediaStore.Images.Media.DISPLAY_NAME, "$filename.jpg")
-            put(MediaStore.Images.Media.MIME_TYPE, "image/jpeg")
-            put(MediaStore.Images.Media.RELATIVE_PATH, "${Environment.DIRECTORY_PICTURES}/$FOLDER_NAME")
-            put(MediaStore.Images.Media.IS_PENDING, 1)
+        if (bitmap == null) {
+            output.write(bytes)
+            return
         }
-        
-        val resolver = context.contentResolver
-        val uri = resolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, contentValues)
-            ?: throw IllegalStateException("Failed to create MediaStore entry")
-        
+
         try {
-            resolver.openOutputStream(uri)?.use { outputStream ->
-                if (bitmap != null) {
-                    // Successfully decoded - save as JPEG
-                    Log.d(TAG, "Bitmap decoded: ${bitmap.width}x${bitmap.height}")
-                    bitmap.compress(Bitmap.CompressFormat.JPEG, 100, outputStream)
-                    bitmap.recycle()
-                } else {
-                    // Could not decode as bitmap, save raw bytes
-                    // This might happen with HEIC images
-                    Log.d(TAG, "Could not decode bitmap, saving raw bytes")
-                    outputStream.write(bytes)
-                }
+            if (!bitmap.compress(Bitmap.CompressFormat.JPEG, 100, output)) {
+                throw IOException("Could not encode image")
             }
-            
-            contentValues.clear()
-            contentValues.put(MediaStore.Images.Media.IS_PENDING, 0)
-            resolver.update(uri, contentValues, null, null)
-            Log.d(TAG, "Image saved to: $uri")
+        } finally {
+            bitmap.recycle()
+        }
+    }
+
+    private fun saveMedia(filename: String, isVideo: Boolean, write: (OutputStream) -> Unit) {
+        val fullName = if (isVideo) "$filename.mp4" else "$filename.jpg"
+        val mimeType = if (isVideo) "video/mp4" else "image/jpeg"
+        val directory = if (isVideo) Environment.DIRECTORY_MOVIES else Environment.DIRECTORY_PICTURES
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            val collection = if (isVideo) {
+                MediaStore.Video.Media.EXTERNAL_CONTENT_URI
+            } else {
+                MediaStore.Images.Media.EXTERNAL_CONTENT_URI
+            }
+            val values = ContentValues().apply {
+                put(MediaStore.MediaColumns.DISPLAY_NAME, fullName)
+                put(MediaStore.MediaColumns.MIME_TYPE, mimeType)
+                put(MediaStore.MediaColumns.RELATIVE_PATH, "$directory/$FOLDER_NAME")
+                put(MediaStore.MediaColumns.IS_PENDING, 1)
+            }
+            saveToMediaStore(collection, values, write)
+        } else {
+            saveToExternalStorage(fullName, mimeType, directory, write)
+        }
+    }
+
+    @androidx.annotation.RequiresApi(Build.VERSION_CODES.Q)
+    private fun saveToMediaStore(
+        collection: Uri,
+        values: ContentValues,
+        write: (OutputStream) -> Unit
+    ) {
+        val resolver = context.contentResolver
+        val uri = resolver.insert(collection, values)
+            ?: throw IOException("Could not create gallery entry")
+
+        try {
+            val output = resolver.openOutputStream(uri)
+                ?: throw IOException("Could not open gallery file for writing")
+            output.use(write)
+            val input = resolver.openInputStream(uri)
+                ?: throw IOException("Could not verify the saved gallery file")
+            input.use {
+                if (it.read() == -1) throw IOException("Saved file is empty (0 bytes)")
+            }
+
+            val published = ContentValues().apply { put(MediaStore.MediaColumns.IS_PENDING, 0) }
+            if (resolver.update(uri, published, null, null) == 0) {
+                throw IOException("Could not publish gallery file")
+            }
         } catch (e: Exception) {
-            resolver.delete(uri, null, null)
+            try {
+                resolver.delete(uri, null, null)
+            } catch (cleanupError: Exception) {
+                e.addSuppressed(cleanupError)
+            }
             throw e
         }
     }
 
-    /**
-     * Saves video using MediaStore API for Android 10+.
-     */
-    private fun saveVideoToMediaStoreQ(inputStream: InputStream, filename: String) {
-        val contentValues = ContentValues().apply {
-            put(MediaStore.Video.Media.DISPLAY_NAME, "$filename.mp4")
-            put(MediaStore.Video.Media.MIME_TYPE, "video/mp4")
-            put(MediaStore.Video.Media.RELATIVE_PATH, "${Environment.DIRECTORY_MOVIES}/$FOLDER_NAME")
-            put(MediaStore.Video.Media.IS_PENDING, 1)
-        }
-        
-        val resolver = context.contentResolver
-        val uri = resolver.insert(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, contentValues)
-            ?: throw IllegalStateException("Failed to create MediaStore entry")
-        
+    @Suppress("DEPRECATION")
+    private fun saveToExternalStorage(
+        filename: String,
+        mimeType: String,
+        directory: String,
+        write: (OutputStream) -> Unit
+    ) {
+        val appDir = File(Environment.getExternalStoragePublicDirectory(directory), FOLDER_NAME)
+        val file = File(appDir, filename)
+        appDir.mkdirs()
         try {
-            resolver.openOutputStream(uri)?.use { outputStream ->
-                inputStream.copyTo(outputStream)
-            }
-            
-            contentValues.clear()
-            contentValues.put(MediaStore.Video.Media.IS_PENDING, 0)
-            resolver.update(uri, contentValues, null, null)
+            FileOutputStream(file).use(write)
+            if (file.length() == 0L) throw IOException("Saved file is empty (0 bytes)")
         } catch (e: Exception) {
-            resolver.delete(uri, null, null)
+            file.delete()
             throw e
         }
-    }
 
-    /**
-     * Saves image to external storage for Android 9 and below.
-     */
-    @Suppress("DEPRECATION")
-    private fun saveImageToExternalStorage(inputStream: InputStream, filename: String) {
-        val picturesDir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_PICTURES)
-        val appDir = File(picturesDir, FOLDER_NAME)
-        if (!appDir.exists()) {
-            appDir.mkdirs()
-        }
-        
-        val file = File(appDir, "$filename.jpg")
-        FileOutputStream(file).use { outputStream ->
-            val bitmap = BitmapFactory.decodeStream(inputStream)
-            bitmap?.compress(Bitmap.CompressFormat.JPEG, 100, outputStream)
-                ?: inputStream.copyTo(outputStream)
-        }
-        
-        // Notify media scanner
         android.media.MediaScannerConnection.scanFile(
             context,
             arrayOf(file.absolutePath),
-            arrayOf("image/jpeg"),
-            null
-        )
-    }
-
-    /**
-     * Saves video to external storage for Android 9 and below.
-     */
-    @Suppress("DEPRECATION")
-    private fun saveVideoToExternalStorage(inputStream: InputStream, filename: String) {
-        val moviesDir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_MOVIES)
-        val appDir = File(moviesDir, FOLDER_NAME)
-        if (!appDir.exists()) {
-            appDir.mkdirs()
-        }
-        
-        val file = File(appDir, "$filename.mp4")
-        FileOutputStream(file).use { outputStream ->
-            inputStream.copyTo(outputStream)
-        }
-        
-        // Notify media scanner
-        android.media.MediaScannerConnection.scanFile(
-            context,
-            arrayOf(file.absolutePath),
-            arrayOf("video/mp4"),
+            arrayOf(mimeType),
             null
         )
     }

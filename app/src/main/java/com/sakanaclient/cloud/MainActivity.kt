@@ -15,11 +15,12 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.core.content.ContextCompat
 import com.sakanaclient.cloud.service.DownloadService
+import com.sakanaclient.cloud.ui.screens.downloads.DownloadFailuresScreen
 import com.sakanaclient.cloud.ui.screens.home.HomeScreen
 import com.sakanaclient.cloud.ui.screens.settings.SettingsScreen
 import com.sakanaclient.cloud.ui.theme.SakanaClientTheme
@@ -52,7 +53,7 @@ class MainActivity : ComponentActivity() {
         
         // Normal app launch - show home screen
         setContent {
-            var currentScreen by remember { mutableStateOf("home") }
+            var currentScreen by rememberSaveable { mutableStateOf("home") }
             
             SakanaClientTheme {
                 Surface(
@@ -65,7 +66,11 @@ class MainActivity : ComponentActivity() {
                             onNavigateToSettings = { currentScreen = "settings" }
                         )
                         "settings" -> SettingsScreen(
-                            onBackClick = { currentScreen = "home" }
+                            onBackClick = { currentScreen = "home" },
+                            onDownloadFailuresClick = { currentScreen = "downloadFailures" }
+                        )
+                        "downloadFailures" -> DownloadFailuresScreen(
+                            onBackClick = { currentScreen = "settings" }
                         )
                     }
                 }

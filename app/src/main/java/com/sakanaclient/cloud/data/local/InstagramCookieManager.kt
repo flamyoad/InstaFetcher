@@ -72,11 +72,9 @@ class InstagramCookieManager(context: Context) {
      * Parses individual cookie values and stores them securely.
      */
     fun saveCookies(cookieString: String) {
-        Log.d(TAG, "Saving cookies: ${cookieString.take(100)}...")
-        
         val cookieMap = parseCookieString(cookieString)
         
-        prefs.edit().apply {
+        prefs.edit().clear().apply {
             cookieMap[KEY_SESSION_ID]?.let { putString(KEY_SESSION_ID, it) }
             cookieMap[KEY_CSRF_TOKEN]?.let { putString(KEY_CSRF_TOKEN, it) }
             cookieMap[KEY_DS_USER_ID]?.let { putString(KEY_DS_USER_ID, it) }
@@ -88,7 +86,7 @@ class InstagramCookieManager(context: Context) {
         
         Log.d(TAG, "Cookies saved successfully. Has sessionid: ${cookieMap.containsKey(KEY_SESSION_ID)}")
     }
-    
+
     /**
      * Retrieves stored Instagram cookies.
      * Returns null if no valid session exists.
@@ -119,9 +117,20 @@ class InstagramCookieManager(context: Context) {
      */
     fun clearCookies() {
         Log.d(TAG, "Clearing all cookies")
-        prefs.edit().clear().apply()
+        prefs.edit().clear().putBoolean("reset_web_session", true).apply()
     }
     
+    fun prepareWebSession(onReady: () -> Unit) {
+        if (!prefs.getBoolean("reset_web_session", false)) {
+            onReady()
+            return
+        }
+        android.webkit.CookieManager.getInstance().removeAllCookies {
+            prefs.edit().remove("reset_web_session").apply()
+            onReady()
+        }
+    }
+
     /**
      * Parses a cookie string into a map of key-value pairs.
      * Handles formats like "key1=value1; key2=value2" 

@@ -4,6 +4,7 @@ import android.util.Log
 import com.sakanaclient.cloud.data.model.MediaResult
 import com.sakanaclient.cloud.data.remote.InstagramService
 import com.sakanaclient.cloud.util.InstagramUrlParser
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
@@ -23,15 +24,17 @@ class MediaRepository(
      */
     suspend fun fetchMediaFromUrl(url: String): MediaResult = withContext(Dispatchers.IO) {
         try {
-            val shortcode = urlParser.extractShortcode(url)
-                ?: return@withContext MediaResult.Error("Invalid Instagram URL. Could not extract post ID.")
-            
-            Log.d(TAG, "Fetching media for shortcode: $shortcode")
-            val media = instagramService.fetchMedia(shortcode)
-            Log.d(TAG, "Media fetched - displayUrl length: ${media.displayUrl.length}, displayUrl empty: ${media.displayUrl.isEmpty()}")
-            Log.d(TAG, "Display URL: ${media.displayUrl}")
-            
+            val story = urlParser.extractStoryInfo(url)
+            val media = if (story != null) {
+                instagramService.fetchStory(story.second)
+            } else {
+                val shortcode = urlParser.extractShortcode(url)
+                    ?: return@withContext MediaResult.Error("Invalid Instagram URL. Could not extract post ID.")
+                instagramService.fetchMedia(shortcode)
+            }
             MediaResult.Success(media)
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             Log.e(TAG, "Error fetching media", e)
             MediaResult.Error(
@@ -48,6 +51,8 @@ class MediaRepository(
         try {
             val media = instagramService.fetchMedia(shortcode)
             MediaResult.Success(media)
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             MediaResult.Error(
                 message = "Failed to fetch media: ${e.message ?: "Unknown error"}",

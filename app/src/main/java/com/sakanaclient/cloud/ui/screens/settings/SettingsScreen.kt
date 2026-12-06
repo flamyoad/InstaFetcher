@@ -19,6 +19,7 @@ import org.koin.androidx.compose.koinViewModel
 @Composable
 fun SettingsScreen(
     onBackClick: () -> Unit,
+    onDownloadFailuresClick: () -> Unit,
     viewModel: SettingsViewModel = koinViewModel()
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
@@ -211,6 +212,13 @@ fun SettingsScreen(
                 }
             }
             
+            OutlinedButton(
+                onClick = onDownloadFailuresClick,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Text("Download Failures")
+            }
+
             // Information card
             Card(
                 modifier = Modifier.fillMaxWidth(),

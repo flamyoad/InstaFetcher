@@ -1,6 +1,7 @@
 package com.sakanaclient.cloud.di
 
 import com.sakanaclient.cloud.data.local.InstagramCookieManager
+import com.sakanaclient.cloud.data.local.DownloadFailureLog
 import com.sakanaclient.cloud.data.local.DownloadPreferences
 import com.sakanaclient.cloud.data.remote.InstagramService
 import com.sakanaclient.cloud.data.repository.MediaRepository
@@ -13,8 +14,6 @@ import com.sakanaclient.cloud.worker.DownloadWorker
 import io.ktor.client.HttpClient
 import io.ktor.client.engine.android.Android
 import io.ktor.client.plugins.contentnegotiation.ContentNegotiation
-import io.ktor.client.plugins.logging.LogLevel
-import io.ktor.client.plugins.logging.Logging
 import io.ktor.serialization.kotlinx.json.json
 import kotlinx.serialization.json.Json
 import org.koin.android.ext.koin.androidContext
@@ -38,9 +37,6 @@ val appModule = module {
             install(ContentNegotiation) {
                 json(get())
             }
-            install(Logging) {
-                level = LogLevel.BODY
-            }
             engine {
                 connectTimeout = 30_000
                 socketTimeout = 30_000
@@ -56,6 +52,7 @@ val appModule = module {
     
     // Download Preferences (for download settings)
     single { DownloadPreferences(androidContext()) }
+    single { DownloadFailureLog(androidContext()) }
 
     // Services
     single { InstagramService(get(), get(), get()) }
@@ -68,9 +65,9 @@ val appModule = module {
     factory { DownloadMediaUseCase(androidContext(), get()) }
 
     // ViewModels
-    viewModel { HomeViewModel(get(), get(), get(), androidContext(), get(), get()) }
+    viewModel { HomeViewModel(get(), get(), get(), androidContext(), get(), get(), get()) }
     viewModel { SettingsViewModel(get()) }
 
     // Workers
-    worker { DownloadWorker(get(), get(), get(), get(), get()) }
+    worker { DownloadWorker(get(), get(), get(), get(), get(), get()) }
 }

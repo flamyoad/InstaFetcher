@@ -130,14 +130,15 @@ fun MediaPreviewCard(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                val isDownloading = downloadProgress is DownloadProgress.Downloading
                 
                 Button(
                     onClick = onDownloadClick,
                     modifier = Modifier.weight(1f),
-                    enabled = !isDownloading
+                    enabled = !downloadProgress.isPending
                 ) {
-                    if (isDownloading) {
+                    if (downloadProgress is DownloadProgress.Queued) {
+                        Text("Queued")
+                    } else if (downloadProgress is DownloadProgress.Downloading) {
                         CircularProgressIndicator(
                             modifier = Modifier.size(20.dp),
                             strokeWidth = 2.dp,
@@ -163,7 +164,7 @@ fun MediaPreviewCard(
                 if (media.isCarousel && media.carouselMedia.size > 1) {
                     OutlinedButton(
                         onClick = onDownloadAllClick,
-                        enabled = !isDownloading
+                        enabled = !downloadProgress.isPending
                     ) {
                         Icon(
                             imageVector = Icons.Default.SelectAll,

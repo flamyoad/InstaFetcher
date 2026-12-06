@@ -273,7 +273,7 @@ private fun LoginStatusCard(
                     text = if (isLoggedIn) {
                         "Full resolution access enabled"
                     } else {
-                        "Login for full resolution on restricted posts"
+                        "Log in for Stories and full-resolution downloads on restricted posts"
                     },
                     style = MaterialTheme.typography.bodySmall,
                     color = if (isLoggedIn) {
@@ -318,7 +318,7 @@ private fun InstructionsCard() {
             )
             
             Text(
-                text = "1. Copy an Instagram post link",
+                text = "1. Copy an Instagram post, Reel, or Story link",
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )

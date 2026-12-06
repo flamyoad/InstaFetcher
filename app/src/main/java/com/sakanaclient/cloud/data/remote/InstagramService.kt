@@ -10,6 +10,7 @@ import io.ktor.client.request.get
 import io.ktor.client.request.headers
 import io.ktor.client.statement.bodyAsText
 import io.ktor.http.HttpHeaders
+import kotlinx.coroutines.CancellationException
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.boolean
@@ -24,6 +25,8 @@ class InstagramService(
     private val json: Json,
     private val cookieManager: InstagramCookieManager
 ) {
+    private val authenticatedClient = httpClient.config { followRedirects = false }
+
     /**
      * Exception thrown when Instagram has disabled embedding for a post.
      * This typically means the content owner or Instagram has restricted public access.
@@ -57,6 +60,8 @@ class InstagramService(
             Log.d(TAG, "Using authenticated requests with session cookies")
             return try {
                 fetchMediaViaAuthenticatedGraphQL(shortcode, cookies)
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
                 Log.w(TAG, "Authenticated GraphQL failed, trying public methods", e)
                 fetchMediaPublic(shortcode)
@@ -67,6 +72,20 @@ class InstagramService(
         return fetchMediaPublic(shortcode)
     }
     
+    suspend fun fetchStory(storyId: String): InstagramMedia {
+        val cookies = cookieManager.getCookies()
+        if (cookies?.isValid() != true) {
+            throw IllegalStateException("Log in to Instagram to download a story")
+        }
+
+        val story = fetchMediaViaApiV1(storyId, storyId, cookies)
+        val mediaUrl = if (story.mediaType == MediaType.VIDEO) story.videoUrl else story.displayUrl
+        if (mediaUrl.isNullOrBlank()) {
+            throw IllegalStateException("Instagram returned no downloadable media for this story")
+        }
+        return story
+    }
+
     /**
      * Fetches media using public (non-authenticated) methods.
      */
@@ -99,7 +118,7 @@ class InstagramService(
     ): InstagramMedia {
         // Try the media info API endpoint first (most reliable for authenticated requests)
         return try {
-            fetchMediaViaApiV1(shortcode, cookies)
+            fetchMediaViaApiV1(convertShortcodeToMediaId(shortcode), shortcode, cookies)
         } catch (e: Exception) {
             Log.w(TAG, "API v1 fetch failed: ${e.message}, trying web page", e)
             try {
@@ -116,16 +135,15 @@ class InstagramService(
      * This endpoint returns full resolution media.
      */
     private suspend fun fetchMediaViaApiV1(
+        mediaId: String,
         shortcode: String,
         cookies: InstagramCookieManager.InstagramCookies
     ): InstagramMedia {
-        // First, get the media ID from the shortcode
-        val mediaId = convertShortcodeToMediaId(shortcode)
         val url = "https://i.instagram.com/api/v1/media/${mediaId}/info/"
         
         Log.d(TAG, "Fetching via API v1 for $shortcode (mediaId: $mediaId)")
         
-        val response = httpClient.get(url) {
+        val response = authenticatedClient.get(url) {
             headers {
                 append(HttpHeaders.UserAgent, MOBILE_USER_AGENT)
                 append(HttpHeaders.Accept, "*/*")
@@ -142,14 +160,15 @@ class InstagramService(
         val responseText = response.bodyAsText()
         Log.d(TAG, "API v1 response status: ${response.status}")
         Log.d(TAG, "API v1 response length: ${responseText.length}")
-        Log.d(TAG, "API v1 response preview: ${responseText.take(500)}")
-        
-        if (responseText.isBlank() || responseText.startsWith("<!DOCTYPE")) {
-            throw IllegalStateException("API v1 returned HTML instead of JSON")
-        }
         
         if (responseText.contains("login_required") || response.status.value == 401) {
             throw IllegalStateException("Session expired or login required")
+        }
+        if (response.status.value !in 200..299) {
+            throw IllegalStateException("Instagram media is unavailable (HTTP ${response.status.value})")
+        }
+        if (responseText.isBlank() || responseText.startsWith("<!DOCTYPE")) {
+            throw IllegalStateException("API v1 returned HTML instead of JSON")
         }
         
         val jsonElement = json.parseToJsonElement(responseText)
@@ -190,7 +209,7 @@ class InstagramService(
         
         Log.d(TAG, "Fetching authenticated page for $shortcode")
         
-        val response = httpClient.get(url) {
+        val response = authenticatedClient.get(url) {
             headers {
                 append(HttpHeaders.UserAgent, BROWSER_USER_AGENT)
                 append(HttpHeaders.Accept, "*/*")
@@ -210,7 +229,6 @@ class InstagramService(
         val responseText = response.bodyAsText()
         Log.d(TAG, "Authenticated page response status: ${response.status}")
         Log.d(TAG, "Authenticated page response length: ${responseText.length}")
-        Log.d(TAG, "Response preview: ${responseText.take(500)}")
         
         if (responseText.isBlank() || responseText.startsWith("<!DOCTYPE")) {
             throw IllegalStateException("Authenticated page returned HTML instead of JSON")
@@ -246,7 +264,7 @@ class InstagramService(
         
         Log.d(TAG, "Fetching via authenticated GraphQL query for $shortcode")
         
-        val response = httpClient.get(url) {
+        val response = authenticatedClient.get(url) {
             headers {
                 append(HttpHeaders.UserAgent, BROWSER_USER_AGENT)
                 append(HttpHeaders.Accept, "*/*")
@@ -613,7 +631,7 @@ class InstagramService(
         }
         
         val isVideo = media["is_video"]?.jsonPrimitive?.boolean 
-            ?: (media["media_type"]?.jsonPrimitive?.contentOrNull == "2")
+            ?: media["media_type"]?.jsonPrimitive?.contentOrNull?.let { it == "2" }
             ?: (videoUrl != null)
         
         val caption = media["edge_media_to_caption"]

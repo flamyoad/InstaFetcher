@@ -8,10 +8,13 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.sakanaclient.cloud.data.local.InstagramCookieManager
+import com.sakanaclient.cloud.data.local.DownloadFailureLog
 import com.sakanaclient.cloud.data.local.DownloadPreferences
+import com.sakanaclient.cloud.data.model.InstagramMedia
 import com.sakanaclient.cloud.data.model.MediaResult
 import com.sakanaclient.cloud.data.model.MediaType
 import com.sakanaclient.cloud.domain.usecase.DownloadMediaUseCase
+import com.sakanaclient.cloud.domain.usecase.DownloadQueue
 import com.sakanaclient.cloud.domain.usecase.DownloadResult
 import com.sakanaclient.cloud.domain.usecase.ExtractMediaUrlUseCase
 import com.sakanaclient.cloud.util.InstagramUrlParser
@@ -28,11 +31,13 @@ class HomeViewModel(
     private val urlParser: InstagramUrlParser,
     private val context: Context,
     private val cookieManager: InstagramCookieManager,
-    private val downloadPreferences: DownloadPreferences
+    private val downloadPreferences: DownloadPreferences,
+    private val failureLog: DownloadFailureLog
 ) : ViewModel() {
 
     private val _uiState = MutableStateFlow(HomeUiState())
     val uiState: StateFlow<HomeUiState> = _uiState.asStateFlow()
+    private var latestDownloadRequest = 0L
     
     init {
         // Check login status on init
@@ -57,7 +62,7 @@ class HomeViewModel(
             is HomeEvent.DownloadCarouselItem -> downloadCarouselItem(event.index)
             is HomeEvent.DownloadAllCarouselItems -> downloadAllCarouselItems()
             is HomeEvent.ClearError -> _uiState.update { it.copy(error = null) }
-            is HomeEvent.ClearMedia -> _uiState.update { it.copy(media = null, downloadProgress = DownloadProgress.Idle) }
+            is HomeEvent.ClearMedia -> _uiState.update { it.copy(media = null, mediaUrl = null, downloadProgress = DownloadProgress.Idle) }
             is HomeEvent.DismissPermissionDialog -> _uiState.update { it.copy(showPermissionDialog = false) }
             is HomeEvent.RequestPermission -> _uiState.update { it.copy(showPermissionDialog = true) }
             is HomeEvent.RefreshLoginStatus -> refreshLoginStatus()
@@ -106,7 +111,7 @@ class HomeViewModel(
         }
         
         viewModelScope.launch {
-            _uiState.update { it.copy(isLoading = true, error = null, media = null) }
+            _uiState.update { it.copy(isLoading = true, error = null, media = null, mediaUrl = null, downloadProgress = DownloadProgress.Idle) }
             
             when (val result = extractMediaUrlUseCase(url)) {
                 is MediaResult.Success -> {
@@ -114,11 +119,13 @@ class HomeViewModel(
                         it.copy(
                             isLoading = false, 
                             media = result.media,
+                            mediaUrl = url,
                             downloadProgress = DownloadProgress.Idle
                         ) 
                     }
                 }
                 is MediaResult.Error -> {
+                    failureLog.record(url, result.message)
                     _uiState.update { 
                         it.copy(
                             isLoading = false, 
@@ -136,13 +143,7 @@ class HomeViewModel(
     private fun downloadCurrentMedia() {
         val media = _uiState.value.media ?: return
         
-        if (!hasStoragePermission()) {
-            _uiState.update { it.copy(showPermissionDialog = true) }
-            return
-        }
-        
-        viewModelScope.launch {
-            _uiState.update { it.copy(downloadProgress = DownloadProgress.Downloading) }
+        enqueueDownload(media) { url ->
             
             val filename = "instagram_${media.shortcode}_${System.currentTimeMillis()}"
             
@@ -161,15 +162,10 @@ class HomeViewModel(
             }
             
             when (result) {
-                is DownloadResult.Success -> {
-                    _uiState.update { 
-                        it.copy(downloadProgress = DownloadProgress.Success("Saved to gallery!")) 
-                    }
-                }
+                is DownloadResult.Success -> DownloadProgress.Success("Saved to gallery!")
                 is DownloadResult.Error -> {
-                    _uiState.update { 
-                        it.copy(downloadProgress = DownloadProgress.Error(result.message)) 
-                    }
+                    failureLog.record(url, result.message)
+                    DownloadProgress.Error(result.message)
                 }
             }
         }
@@ -179,13 +175,7 @@ class HomeViewModel(
         val media = _uiState.value.media ?: return
         val item = media.carouselMedia.getOrNull(index) ?: return
         
-        if (!hasStoragePermission()) {
-            _uiState.update { it.copy(showPermissionDialog = true) }
-            return
-        }
-        
-        viewModelScope.launch {
-            _uiState.update { it.copy(downloadProgress = DownloadProgress.Downloading) }
+        enqueueDownload(media) { url ->
             
             val filename = "instagram_${media.shortcode}_${index + 1}_${System.currentTimeMillis()}"
             
@@ -200,15 +190,10 @@ class HomeViewModel(
             }
             
             when (result) {
-                is DownloadResult.Success -> {
-                    _uiState.update { 
-                        it.copy(downloadProgress = DownloadProgress.Success("Item ${index + 1} saved!")) 
-                    }
-                }
+                is DownloadResult.Success -> DownloadProgress.Success("Item ${index + 1} saved!")
                 is DownloadResult.Error -> {
-                    _uiState.update { 
-                        it.copy(downloadProgress = DownloadProgress.Error(result.message)) 
-                    }
+                    failureLog.record(url, "Item ${index + 1}: ${result.message}")
+                    DownloadProgress.Error(result.message)
                 }
             }
         }
@@ -217,13 +202,7 @@ class HomeViewModel(
     private fun downloadAllCarouselItems() {
         val media = _uiState.value.media ?: return
         
-        if (!hasStoragePermission()) {
-            _uiState.update { it.copy(showPermissionDialog = true) }
-            return
-        }
-        
-        viewModelScope.launch {
-            _uiState.update { it.copy(downloadProgress = DownloadProgress.Downloading) }
+        enqueueDownload(media) { url ->
             
             var successCount = 0
             var failCount = 0
@@ -249,7 +228,10 @@ class HomeViewModel(
                 
                 when (result) {
                     is DownloadResult.Success -> successCount++
-                    is DownloadResult.Error -> failCount++
+                    is DownloadResult.Error -> {
+                        failCount++
+                        failureLog.record(url, "Item ${index + 1}: ${result.message}")
+                    }
                 }
             }
             
@@ -259,14 +241,41 @@ class HomeViewModel(
                 else -> "$successCount saved, $failCount failed"
             }
             
-            _uiState.update { 
-                it.copy(
-                    downloadProgress = if (failCount == media.carouselMedia.size) {
-                        DownloadProgress.Error(message)
-                    } else {
-                        DownloadProgress.Success(message)
-                    }
-                ) 
+            if (failCount == media.carouselMedia.size) {
+                DownloadProgress.Error(message)
+            } else {
+                DownloadProgress.Success(message)
+            }
+        }
+    }
+
+    private fun enqueueDownload(media: InstagramMedia, download: suspend (String?) -> DownloadProgress) {
+        if (!hasStoragePermission()) {
+            _uiState.update { it.copy(showPermissionDialog = true) }
+            return
+        }
+
+        val url = _uiState.value.mediaUrl
+        val request = ++latestDownloadRequest
+        updateDownloadProgress(media, request, DownloadProgress.Queued)
+        viewModelScope.launch {
+            DownloadQueue.run {
+                updateDownloadProgress(media, request, DownloadProgress.Downloading)
+                updateDownloadProgress(media, request, download(url))
+            }
+        }
+    }
+
+    private fun updateDownloadProgress(
+        media: InstagramMedia,
+        request: Long,
+        progress: DownloadProgress
+    ) {
+        _uiState.update { state ->
+            if (request == latestDownloadRequest && state.media === media) {
+                state.copy(downloadProgress = progress)
+            } else {
+                state
             }
         }
     }

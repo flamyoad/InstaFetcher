@@ -10,11 +10,13 @@ import androidx.work.Data
 import androidx.work.ForegroundInfo
 import androidx.work.WorkerParameters
 import com.sakanaclient.cloud.data.model.MediaType
+import com.sakanaclient.cloud.data.local.DownloadFailureLog
 import com.sakanaclient.cloud.data.local.DownloadPreferences
 import com.sakanaclient.cloud.domain.usecase.DownloadMediaUseCase
 import com.sakanaclient.cloud.domain.usecase.DownloadResult
 import com.sakanaclient.cloud.domain.usecase.ExtractMediaUrlUseCase
 import com.sakanaclient.cloud.data.model.MediaResult
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 
 /**
@@ -26,7 +28,8 @@ class DownloadWorker(
     workerParams: WorkerParameters,
     private val extractMediaUrlUseCase: ExtractMediaUrlUseCase,
     private val downloadMediaUseCase: DownloadMediaUseCase,
-    private val downloadPreferences: DownloadPreferences
+    private val downloadPreferences: DownloadPreferences,
+    private val failureLog: DownloadFailureLog
 ) : CoroutineWorker(context, workerParams) {
 
     companion object {
@@ -50,6 +53,7 @@ class DownloadWorker(
         val carouselIndex = inputData.getInt(KEY_CAROUSEL_INDEX, -1)
         
         if (url.isNullOrBlank() && shortcode.isNullOrBlank()) {
+            failureLog.record(null, "No URL or shortcode provided")
             return Result.failure(
                 Data.Builder()
                     .putBoolean(KEY_RESULT_SUCCESS, false)
@@ -58,12 +62,11 @@ class DownloadWorker(
             )
         }
         
-        // Show foreground notification
-        setForeground(createForegroundInfo("Starting download..."))
-        
+        val sourceUrl = url ?: "https://www.instagram.com/p/$shortcode/"
         return try {
+            setForeground(createForegroundInfo("Starting download..."))
             // Fetch media info
-            val mediaResult = extractMediaUrlUseCase(url ?: "https://www.instagram.com/p/$shortcode/")
+            val mediaResult = extractMediaUrlUseCase(sourceUrl)
             
             when (mediaResult) {
                 is MediaResult.Success -> {
@@ -95,7 +98,10 @@ class DownloadWorker(
                                 
                                 when (result) {
                                     is DownloadResult.Success -> successCount++
-                                    is DownloadResult.Error -> failCount++
+                                    is DownloadResult.Error -> {
+                                        failCount++
+                                        failureLog.record(sourceUrl, "Item ${index + 1}: ${result.message}")
+                                    }
                                 }
                             }
                             
@@ -127,7 +133,7 @@ class DownloadWorker(
                                 else -> downloadMediaUseCase.downloadImage(item.displayUrl, filename)
                             }
                             
-                            handleDownloadResult(result, filename)
+                            handleDownloadResult(result, filename, sourceUrl)
                         }
                         else -> {
                             // Download single media
@@ -143,11 +149,12 @@ class DownloadWorker(
                                 else -> downloadMediaUseCase.downloadImage(media.displayUrl, filename)
                             }
                             
-                            handleDownloadResult(result, filename)
+                            handleDownloadResult(result, filename, sourceUrl)
                         }
                     }
                 }
                 is MediaResult.Error -> {
+                    failureLog.record(sourceUrl, mediaResult.message)
                     Result.failure(
                         Data.Builder()
                             .putBoolean(KEY_RESULT_SUCCESS, false)
@@ -159,7 +166,10 @@ class DownloadWorker(
                     Result.retry()
                 }
             }
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
+            failureLog.record(sourceUrl, e.message ?: "Download failed")
             Result.failure(
                 Data.Builder()
                     .putBoolean(KEY_RESULT_SUCCESS, false)
@@ -169,7 +179,7 @@ class DownloadWorker(
         }
     }
 
-    private fun handleDownloadResult(result: DownloadResult, filename: String): Result {
+    private suspend fun handleDownloadResult(result: DownloadResult, filename: String, url: String): Result {
         return when (result) {
             is DownloadResult.Success -> {
                 Result.success(
@@ -181,6 +191,7 @@ class DownloadWorker(
                 )
             }
             is DownloadResult.Error -> {
+                failureLog.record(url, result.message)
                 Result.failure(
                     Data.Builder()
                         .putBoolean(KEY_RESULT_SUCCESS, false)
