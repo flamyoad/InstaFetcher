@@ -10,14 +10,15 @@ import androidx.lifecycle.viewModelScope
 import com.sakanaclient.cloud.data.local.InstagramCookieManager
 import com.sakanaclient.cloud.data.local.DownloadFailureLog
 import com.sakanaclient.cloud.data.local.DownloadPreferences
-import com.sakanaclient.cloud.data.model.InstagramMedia
+import com.sakanaclient.cloud.data.local.XiaohongshuSession
+import com.sakanaclient.cloud.data.model.MediaPost
 import com.sakanaclient.cloud.data.model.MediaResult
 import com.sakanaclient.cloud.data.model.MediaType
 import com.sakanaclient.cloud.domain.usecase.DownloadMediaUseCase
 import com.sakanaclient.cloud.domain.usecase.DownloadQueue
 import com.sakanaclient.cloud.domain.usecase.DownloadResult
 import com.sakanaclient.cloud.domain.usecase.ExtractMediaUrlUseCase
-import com.sakanaclient.cloud.util.InstagramUrlParser
+import com.sakanaclient.cloud.util.MediaLinkParser
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -28,11 +29,12 @@ import kotlinx.coroutines.delay
 class HomeViewModel(
     private val extractMediaUrlUseCase: ExtractMediaUrlUseCase,
     private val downloadMediaUseCase: DownloadMediaUseCase,
-    private val urlParser: InstagramUrlParser,
+    private val urlParser: MediaLinkParser,
     private val context: Context,
     private val cookieManager: InstagramCookieManager,
     private val downloadPreferences: DownloadPreferences,
-    private val failureLog: DownloadFailureLog
+    private val failureLog: DownloadFailureLog,
+    private val xiaohongshuSession: XiaohongshuSession
 ) : ViewModel() {
 
     private val _uiState = MutableStateFlow(HomeUiState())
@@ -47,7 +49,7 @@ class HomeViewModel(
     
     private fun refreshLoginStatus() {
         val isLoggedIn = cookieManager.isLoggedIn()
-        _uiState.update { it.copy(isLoggedIn = isLoggedIn) }
+        _uiState.update { it.copy(isLoggedIn = isLoggedIn, hasXiaohongshuSession = xiaohongshuSession.hasSession()) }
     }
 
     /**
@@ -83,6 +85,10 @@ class HomeViewModel(
                 cookieManager.clearCookies()
                 _uiState.update { it.copy(isLoggedIn = false, showLogoutDialog = false) }
             }
+            is HomeEvent.LogoutOfXiaohongshu -> {
+                xiaohongshuSession.clear()
+                refreshLoginStatus()
+            }
         }
     }
 
@@ -92,32 +98,32 @@ class HomeViewModel(
     fun processSharedUrl(sharedText: String?) {
         if (sharedText.isNullOrBlank()) return
         
-        // Extract Instagram URL from shared text (may contain caption and other text)
-        val instagramUrl = urlParser.extractInstagramUrlFromText(sharedText)
+        val url = urlParser.extractFromSharedText(sharedText)
         
-        if (instagramUrl != null) {
-            _uiState.update { it.copy(urlInput = instagramUrl) }
+        if (url != null) {
+            _uiState.update { it.copy(urlInput = url) }
             fetchMedia()
         } else {
             _uiState.update { 
                 it.copy(
                     urlInput = sharedText,
-                    error = "No valid Instagram URL found in shared text"
+                    error = "No Instagram or Xiaohongshu post link found in the shared text"
                 ) 
             }
         }
     }
 
     private fun fetchMedia() {
-        val url = _uiState.value.urlInput.trim()
+        val input = _uiState.value.urlInput.trim()
         
-        if (url.isBlank()) {
-            _uiState.update { it.copy(error = "Please enter an Instagram URL") }
+        if (input.isBlank()) {
+            _uiState.update { it.copy(error = "Enter an Instagram or Xiaohongshu link") }
             return
         }
         
-        if (!urlParser.isValidInstagramUrl(url)) {
-            _uiState.update { it.copy(error = "Invalid Instagram URL format") }
+        val url = urlParser.extractForPreview(input)
+        if (url == null) {
+            _uiState.update { it.copy(error = "Enter a valid Instagram or Xiaohongshu link") }
             return
         }
         
@@ -157,7 +163,7 @@ class HomeViewModel(
 
         enqueueDownload(media) { url ->
             val suffix = if (previewImage) "_preview" else ""
-            val filename = "instagram_${media.shortcode}${suffix}_${System.currentTimeMillis()}"
+            val filename = "${media.filenameStem}${suffix}_${System.currentTimeMillis()}"
 
             val result = if (media.mediaType == MediaType.VIDEO && !previewImage) {
                 media.videoUrl?.let { downloadMediaUseCase.downloadVideo(it, filename) }
@@ -182,7 +188,7 @@ class HomeViewModel(
         
         enqueueDownload(media) { url ->
             
-            val filename = "instagram_${media.shortcode}_${index + 1}_${System.currentTimeMillis()}"
+            val filename = "${media.filenameStem}_${index + 1}_${System.currentTimeMillis()}"
             
             val result = when (item.mediaType) {
                 MediaType.VIDEO -> {
@@ -219,7 +225,7 @@ class HomeViewModel(
                     delay(delayMs)
                 }
                 
-                val filename = "instagram_${media.shortcode}_${index + 1}_${System.currentTimeMillis()}"
+                val filename = "${media.filenameStem}_${index + 1}_${System.currentTimeMillis()}"
                 
                 val result = when (item.mediaType) {
                     MediaType.VIDEO -> {
@@ -254,7 +260,7 @@ class HomeViewModel(
         }
     }
 
-    private fun enqueueDownload(media: InstagramMedia, download: suspend (String?) -> DownloadProgress) {
+    private fun enqueueDownload(media: MediaPost, download: suspend (String?) -> DownloadProgress) {
         if (!hasStoragePermission()) {
             pendingPermissionDownload = {
                 if (_uiState.value.media === media) enqueueDownload(media, download)
@@ -275,7 +281,7 @@ class HomeViewModel(
     }
 
     private fun updateDownloadProgress(
-        media: InstagramMedia,
+        media: MediaPost,
         request: Long,
         progress: DownloadProgress
     ) {

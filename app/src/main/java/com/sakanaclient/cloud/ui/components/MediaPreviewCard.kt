@@ -46,13 +46,13 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
-import com.sakanaclient.cloud.data.model.InstagramMedia
+import com.sakanaclient.cloud.data.model.MediaPost
 import com.sakanaclient.cloud.data.model.MediaType
 import com.sakanaclient.cloud.ui.screens.home.DownloadProgress
 
 @Composable
 fun MediaPreviewCard(
-    media: InstagramMedia,
+    media: MediaPost,
     downloadProgress: DownloadProgress,
     onDownloadClick: () -> Unit,
     onDownloadAllClick: () -> Unit,
@@ -276,7 +276,7 @@ private fun SingleMediaPreview(
 
 @Composable
 private fun CarouselPreview(
-    media: InstagramMedia,
+    media: MediaPost,
     onDownloadItemClick: (Int) -> Unit,
     modifier: Modifier = Modifier
 ) {

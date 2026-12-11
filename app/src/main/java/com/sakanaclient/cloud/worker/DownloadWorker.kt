@@ -20,7 +20,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 
 /**
- * WorkManager worker for downloading Instagram media in the background.
+ * WorkManager worker for downloading media in the background.
  * Supports progress notifications and reliable downloads even when app is closed.
  */
 class DownloadWorker(
@@ -87,7 +87,7 @@ class DownloadWorker(
                                 
                                 setForeground(createForegroundInfo("Downloading item ${index + 1}/${media.carouselMedia.size}..."))
                                 
-                                val filename = "instagram_${media.shortcode}_${index + 1}_${System.currentTimeMillis()}"
+                                val filename = "${media.filenameStem}_${index + 1}_${System.currentTimeMillis()}"
                                 val result = when (item.mediaType) {
                                     MediaType.VIDEO -> {
                                         item.videoUrl?.let { downloadMediaUseCase.downloadVideo(it, filename) }
@@ -121,7 +121,7 @@ class DownloadWorker(
                         carouselIndex >= 0 && carouselIndex < media.carouselMedia.size -> {
                             // Download specific carousel item
                             val item = media.carouselMedia[carouselIndex]
-                            val filename = "instagram_${media.shortcode}_${carouselIndex + 1}_${System.currentTimeMillis()}"
+                            val filename = "${media.filenameStem}_${carouselIndex + 1}_${System.currentTimeMillis()}"
                             
                             setForeground(createForegroundInfo("Downloading item ${carouselIndex + 1}..."))
                             
@@ -137,7 +137,7 @@ class DownloadWorker(
                         }
                         else -> {
                             // Download single media
-                            val filename = "instagram_${media.shortcode}_${System.currentTimeMillis()}"
+                            val filename = "${media.filenameStem}_${System.currentTimeMillis()}"
                             
                             setForeground(createForegroundInfo("Downloading media..."))
                             

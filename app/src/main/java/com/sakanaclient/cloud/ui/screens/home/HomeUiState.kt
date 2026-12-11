@@ -1,6 +1,6 @@
 package com.sakanaclient.cloud.ui.screens.home
 
-import com.sakanaclient.cloud.data.model.InstagramMedia
+import com.sakanaclient.cloud.data.model.MediaPost
 
 /**
  * UI state for the Home screen.
@@ -8,12 +8,13 @@ import com.sakanaclient.cloud.data.model.InstagramMedia
 data class HomeUiState(
     val urlInput: String = "",
     val isLoading: Boolean = false,
-    val media: InstagramMedia? = null,
+    val media: MediaPost? = null,
     val mediaUrl: String? = null,
     val error: String? = null,
     val downloadProgress: DownloadProgress = DownloadProgress.Idle,
     val showPermissionDialog: Boolean = false,
     val isLoggedIn: Boolean = false,
+    val hasXiaohongshuSession: Boolean = false,
     val showLogoutDialog: Boolean = false
 )
 
@@ -46,4 +47,5 @@ sealed class HomeEvent {
     data object ShowLogoutDialog : HomeEvent()
     data object DismissLogoutDialog : HomeEvent()
     data object ConfirmLogout : HomeEvent()
+    data object LogoutOfXiaohongshu : HomeEvent()
 }

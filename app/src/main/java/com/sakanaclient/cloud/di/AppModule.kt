@@ -3,13 +3,16 @@ package com.sakanaclient.cloud.di
 import com.sakanaclient.cloud.data.local.InstagramCookieManager
 import com.sakanaclient.cloud.data.local.DownloadFailureLog
 import com.sakanaclient.cloud.data.local.DownloadPreferences
+import com.sakanaclient.cloud.data.local.XiaohongshuSession
 import com.sakanaclient.cloud.data.remote.InstagramService
+import com.sakanaclient.cloud.data.remote.xiaohongshu.XiaohongshuService
 import com.sakanaclient.cloud.data.repository.MediaRepository
 import com.sakanaclient.cloud.domain.usecase.DownloadMediaUseCase
 import com.sakanaclient.cloud.domain.usecase.ExtractMediaUrlUseCase
 import com.sakanaclient.cloud.ui.screens.home.HomeViewModel
 import com.sakanaclient.cloud.ui.screens.settings.SettingsViewModel
 import com.sakanaclient.cloud.util.InstagramUrlParser
+import com.sakanaclient.cloud.util.MediaLinkParser
 import com.sakanaclient.cloud.worker.DownloadWorker
 import io.ktor.client.HttpClient
 import io.ktor.client.engine.android.Android
@@ -46,9 +49,11 @@ val appModule = module {
 
     // Utilities
     single { InstagramUrlParser() }
+    single { MediaLinkParser(get()) }
     
     // Cookie Manager (secure storage for Instagram session)
     single { InstagramCookieManager(androidContext()) }
+    single { XiaohongshuSession(androidContext()) }
     
     // Download Preferences (for download settings)
     single { DownloadPreferences(androidContext()) }
@@ -56,16 +61,17 @@ val appModule = module {
 
     // Services
     single { InstagramService(get(), get(), get()) }
+    single { XiaohongshuService(get()) }
 
     // Repositories
     single { MediaRepository(get(), get()) }
 
     // Use Cases
-    factory { ExtractMediaUrlUseCase(get()) }
+    factory { ExtractMediaUrlUseCase(get(), get()) }
     factory { DownloadMediaUseCase(androidContext(), get()) }
 
     // ViewModels
-    viewModel { HomeViewModel(get(), get(), get(), androidContext(), get(), get(), get()) }
+    viewModel { HomeViewModel(get(), get(), get(), androidContext(), get(), get(), get(), get()) }
     viewModel { SettingsViewModel(get()) }
 
     // Workers

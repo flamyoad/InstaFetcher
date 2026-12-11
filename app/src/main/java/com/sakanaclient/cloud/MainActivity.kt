@@ -24,7 +24,8 @@ import com.sakanaclient.cloud.ui.screens.downloads.DownloadFailuresScreen
 import com.sakanaclient.cloud.ui.screens.home.HomeScreen
 import com.sakanaclient.cloud.ui.screens.settings.SettingsScreen
 import com.sakanaclient.cloud.ui.theme.SakanaClientTheme
-import com.sakanaclient.cloud.util.InstagramUrlParser
+import com.sakanaclient.cloud.util.MediaLinkParser
+import org.koin.android.ext.android.inject
 
 class MainActivity : ComponentActivity() {
     
@@ -33,6 +34,7 @@ class MainActivity : ComponentActivity() {
     }
     
     private var sharedStoryUrl by mutableStateOf<String?>(null)
+    private val mediaLinkParser: MediaLinkParser by inject()
 
     private val notificationPermissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestPermission()
@@ -112,12 +114,10 @@ class MainActivity : ComponentActivity() {
     private fun handleShareIntent(intent: Intent?): Boolean {
         if (intent?.action == Intent.ACTION_SEND && intent.type == "text/plain") {
             val sharedText = intent.getStringExtra(Intent.EXTRA_TEXT)
-            Log.d(TAG, "handleShareIntent: sharedText=$sharedText")
             
             if (!sharedText.isNullOrBlank()) {
-                val parser = InstagramUrlParser()
-                val onlyUrl = parser.extractAllInstagramUrls(sharedText).singleOrNull()
-                if (onlyUrl != null && parser.extractStoryInfo(onlyUrl) != null) {
+                val onlyUrl = mediaLinkParser.extractAll(sharedText).singleOrNull()
+                if (onlyUrl != null && mediaLinkParser.isInstagramStory(onlyUrl)) {
                     sharedStoryUrl = onlyUrl
                     return false
                 }

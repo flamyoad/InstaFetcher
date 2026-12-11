@@ -16,14 +16,14 @@ import android.widget.Toast
 import androidx.core.app.NotificationCompat
 import com.sakanaclient.cloud.MainActivity
 import com.sakanaclient.cloud.data.local.DownloadFailureLog
-import com.sakanaclient.cloud.data.model.InstagramMedia
+import com.sakanaclient.cloud.data.model.MediaPost
 import com.sakanaclient.cloud.data.model.MediaResult
 import com.sakanaclient.cloud.data.model.MediaType
 import com.sakanaclient.cloud.domain.usecase.DownloadMediaUseCase
 import com.sakanaclient.cloud.domain.usecase.DownloadQueue
 import com.sakanaclient.cloud.domain.usecase.DownloadResult
 import com.sakanaclient.cloud.domain.usecase.ExtractMediaUrlUseCase
-import com.sakanaclient.cloud.util.InstagramUrlParser
+import com.sakanaclient.cloud.util.MediaLinkParser
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -35,7 +35,7 @@ import org.koin.android.ext.android.inject
 import java.util.concurrent.atomic.AtomicInteger
 
 /**
- * Foreground service for downloading Instagram media with progress notifications.
+ * Foreground service for downloading media with progress notifications.
  * Queues downloads in submission order.
  */
 class DownloadService : Service() {
@@ -87,7 +87,7 @@ class DownloadService : Service() {
     private val extractMediaUrlUseCase: ExtractMediaUrlUseCase by inject()
     private val downloadMediaUseCase: DownloadMediaUseCase by inject()
     private val failureLog: DownloadFailureLog by inject()
-    private val urlParser: InstagramUrlParser by inject()
+    private val urlParser: MediaLinkParser by inject()
     private val downloadPreferences: com.sakanaclient.cloud.data.local.DownloadPreferences by inject()
     
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
@@ -105,7 +105,7 @@ class DownloadService : Service() {
     data class DownloadTask(
         val id: Int,
         val url: String,
-        val shortcode: String,
+        val displayId: String,
         var job: Job? = null,
         var status: DownloadStatus = DownloadStatus.QUEUED,
         var progress: Int = 0,
@@ -138,7 +138,6 @@ class DownloadService : Service() {
                 val urls = intent.getStringArrayListExtra(EXTRA_URLS)
                 val sharedText = intent.getStringExtra(EXTRA_SHARED_TEXT)
                 
-                Log.d(TAG, "onStartCommand: urls=$urls, sharedText=${sharedText?.take(100)}")
                 
                 when {
                     urls != null && urls.isNotEmpty() -> {
@@ -146,12 +145,12 @@ class DownloadService : Service() {
                         processUrls(urls)
                     }
                     sharedText != null -> {
-                        val extractedUrls = urlParser.extractAllInstagramUrls(sharedText)
-                        Log.d(TAG, "Extracted ${extractedUrls.size} URLs from shared text: $extractedUrls")
+                        val extractedUrls = urlParser.extractAll(sharedText)
+                        Log.d(TAG, "Extracted ${extractedUrls.size} URLs from shared text")
                         if (extractedUrls.isNotEmpty()) {
                             processUrls(extractedUrls)
                         } else {
-                            showErrorNotification("No valid Instagram URLs found")
+                            showErrorNotification("No Instagram or Xiaohongshu post links found")
                             stopSelfIfDone()
                         }
                     }
@@ -179,7 +178,7 @@ class DownloadService : Service() {
             DownloadTask(
                 id = notificationIdCounter.getAndIncrement(),
                 url = url,
-                shortcode = urlParser.extractShortcode(url) ?: url.takeLast(11)
+                displayId = urlParser.displayId(url)
             )
         }
         tasks.forEach { task ->
@@ -199,7 +198,7 @@ class DownloadService : Service() {
             updateTaskStatus(task, DownloadStatus.FETCHING, "Fetching media info...")
             showDownloadNotification(task)
             
-            Log.d(TAG, "Fetching media for ${task.shortcode}")
+            Log.d(TAG, "Fetching media for ${task.displayId}")
             
             when (val result = extractMediaUrlUseCase(task.url)) {
                 is MediaResult.Success -> {
@@ -224,14 +223,14 @@ class DownloadService : Service() {
         }
     }
     
-    private suspend fun downloadMedia(task: DownloadTask, media: InstagramMedia) {
+    private suspend fun downloadMedia(task: DownloadTask, media: MediaPost) {
         updateTaskStatus(task, DownloadStatus.DOWNLOADING, "Downloading...")
         showDownloadNotification(task)
         
         // Track if we're downloading low-resolution content
         val isLowRes = media.isLowResolution
         if (isLowRes) {
-            Log.w(TAG, "Downloading low-resolution image for ${task.shortcode} - embed may be disabled")
+            Log.w(TAG, "Downloading low-resolution image for ${task.displayId} - embed may be disabled")
         }
         
         when (media.mediaType) {
@@ -248,7 +247,7 @@ class DownloadService : Service() {
                         kotlinx.coroutines.delay(delayMs)
                     }
                     
-                    val filename = "instagram_${media.shortcode}_${index + 1}_${System.currentTimeMillis()}"
+                    val filename = "${media.filenameStem}_${index + 1}_${System.currentTimeMillis()}"
                     task.progress = ((index.toFloat() / total) * 100).toInt()
                     task.message = "Downloading ${index + 1}/$total..."
                     showDownloadNotification(task)
@@ -284,7 +283,7 @@ class DownloadService : Service() {
                 }
             }
             MediaType.VIDEO -> {
-                val filename = "instagram_${media.shortcode}_${System.currentTimeMillis()}"
+                val filename = "${media.filenameStem}_${System.currentTimeMillis()}"
                 val videoUrl = media.videoUrl
                 
                 if (videoUrl != null) {
@@ -304,7 +303,7 @@ class DownloadService : Service() {
                 }
             }
             MediaType.IMAGE -> {
-                val filename = "instagram_${media.shortcode}_${System.currentTimeMillis()}"
+                val filename = "${media.filenameStem}_${System.currentTimeMillis()}"
                 
                 when (val downloadResult = downloadMediaUseCase.downloadImage(media.displayUrl, filename)) {
                     is DownloadResult.Success -> {
@@ -335,7 +334,7 @@ class DownloadService : Service() {
         isLowResolution: Boolean,
         partial: Boolean = false
     ) {
-        Log.d(TAG, "Download completed: ${task.shortcode}, isLowRes: $isLowResolution")
+        Log.d(TAG, "Download completed: ${task.displayId}, isLowRes: $isLowResolution")
         activeDownloads.remove(task.id)
         if (partial) {
             partialDownloads++
@@ -356,7 +355,7 @@ class DownloadService : Service() {
     
     private suspend fun onDownloadFailed(task: DownloadTask, record: Boolean = true) {
         if (record) failureLog.record(task.url, task.message)
-        Log.e(TAG, "Download failed: ${task.shortcode} - ${task.message}")
+        Log.e(TAG, "Download failed: ${task.displayId} - ${task.message}")
         activeDownloads.remove(task.id)
         failedDownloads++
         showFailedNotification(task)
@@ -464,7 +463,7 @@ class DownloadService : Service() {
         }
         
         val notification = NotificationCompat.Builder(this, NOTIFICATION_CHANNEL_ID)
-            .setContentTitle("@${task.shortcode}")
+            .setContentTitle("@${task.displayId}")
             .setContentText(statusText)
             .setSmallIcon(android.R.drawable.stat_sys_download)
             .setOngoing(true)
@@ -477,7 +476,7 @@ class DownloadService : Service() {
     
     private fun showCompletedNotification(task: DownloadTask) {
         val notification = NotificationCompat.Builder(this, NOTIFICATION_CHANNEL_ID)
-            .setContentTitle("@${task.shortcode}")
+            .setContentTitle("@${task.displayId}")
             .setContentText(task.message)
             .setSmallIcon(android.R.drawable.stat_sys_download_done)
             .setOngoing(false)
@@ -490,7 +489,7 @@ class DownloadService : Service() {
     
     private fun showFailedNotification(task: DownloadTask) {
         val notification = NotificationCompat.Builder(this, NOTIFICATION_CHANNEL_ID)
-            .setContentTitle("@${task.shortcode} - Failed")
+            .setContentTitle("@${task.displayId} - Failed")
             .setContentText(task.message)
             .setSmallIcon(android.R.drawable.stat_notify_error)
             .setOngoing(false)

@@ -24,6 +24,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.sakanaclient.cloud.ui.components.MediaPreviewCard
 import com.sakanaclient.cloud.ui.components.UrlInputField
 import com.sakanaclient.cloud.ui.login.InstagramLoginActivity
+import com.sakanaclient.cloud.ui.login.XiaohongshuLoginActivity
 import org.koin.androidx.compose.koinViewModel
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -45,6 +46,12 @@ fun HomeScreen(
         if (result.resultCode == InstagramLoginActivity.RESULT_LOGIN_SUCCESS) {
             viewModel.onEvent(HomeEvent.RefreshLoginStatus)
         }
+    }
+
+    val xiaohongshuLoginLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartActivityForResult()
+    ) { result ->
+        if (result.resultCode == Activity.RESULT_OK) viewModel.onEvent(HomeEvent.RefreshLoginStatus)
     }
     
     // Handle permission request
@@ -227,6 +234,25 @@ fun HomeScreen(
                     loginLauncher.launch(intent)
                 }
             )
+
+            if (uiState.hasXiaohongshuSession) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text("Xiaohongshu session saved", modifier = Modifier.weight(1f))
+                    TextButton(onClick = { viewModel.onEvent(HomeEvent.LogoutOfXiaohongshu) }) {
+                        Text("Sign out")
+                    }
+                }
+            } else {
+                OutlinedButton(
+                    modifier = Modifier.fillMaxWidth(),
+                    onClick = { xiaohongshuLoginLauncher.launch(Intent(context, XiaohongshuLoginActivity::class.java)) }
+                ) {
+                    Text("Sign in to Xiaohongshu")
+                }
+            }
             
             // Instructions when no media
             if (uiState.media == null && !uiState.isLoading) {
@@ -317,7 +343,7 @@ private fun InstructionsCard() {
             )
             
             Text(
-                text = "1. Copy an Instagram post, Reel, or Story link",
+                text = "1. Copy an Instagram or Xiaohongshu post link",
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
@@ -337,7 +363,7 @@ private fun InstructionsCard() {
             Spacer(modifier = Modifier.height(8.dp))
             
             Text(
-                text = "💡 Tip: You can also share links directly from Instagram to this app!",
+                text = "You can also share posts directly from Instagram or Xiaohongshu.",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.primary
             )

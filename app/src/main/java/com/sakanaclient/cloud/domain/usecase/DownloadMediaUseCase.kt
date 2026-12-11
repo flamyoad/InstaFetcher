@@ -9,6 +9,7 @@ import android.net.Uri
 import android.os.Environment
 import android.provider.MediaStore
 import android.util.Log
+import com.sakanaclient.cloud.data.remote.xiaohongshu.XiaohongshuLinks
 import io.ktor.client.HttpClient
 import io.ktor.client.request.get
 import io.ktor.client.request.headers
@@ -46,18 +47,23 @@ class DownloadMediaUseCase(
      * @return Result indicating success or failure
      */
     suspend fun downloadImage(imageUrl: String, filename: String): DownloadResult = withContext(Dispatchers.IO) {
+        val referrer = XiaohongshuLinks.mediaReferrer(imageUrl)
         try {
-            Log.d(TAG, "Downloading image from: ${imageUrl.take(100)}...")
+            Log.d(TAG, "Downloading image: $filename")
             
             // Download the image
             val response = httpClient.get(imageUrl) {
                 headers {
-                    append(HttpHeaders.UserAgent, USER_AGENT)
+                    append(HttpHeaders.UserAgent, if (referrer == null) USER_AGENT else XiaohongshuLinks.MOBILE_USER_AGENT)
+                    referrer?.let { append(HttpHeaders.Referrer, it) }
                 }
             }
             
             if (!response.status.isSuccess()) {
                 return@withContext DownloadResult.Error("Image download failed (HTTP ${response.status.value})")
+            }
+            if (referrer != null && response.headers[HttpHeaders.ContentType]?.startsWith("image/") != true) {
+                return@withContext DownloadResult.Error("Xiaohongshu did not return an image. Fetch the post again.")
             }
 
             // Read all bytes first to ensure we have the full content
@@ -90,15 +96,21 @@ class DownloadMediaUseCase(
      * Downloads a video from URL and saves it to the device gallery.
      */
     suspend fun downloadVideo(videoUrl: String, filename: String): DownloadResult = withContext(Dispatchers.IO) {
+        val referrer = XiaohongshuLinks.mediaReferrer(videoUrl)
         try {
             val response = httpClient.get(videoUrl) {
                 headers {
-                    append(HttpHeaders.UserAgent, USER_AGENT)
+                    append(HttpHeaders.UserAgent, if (referrer == null) USER_AGENT else XiaohongshuLinks.MOBILE_USER_AGENT)
+                    referrer?.let { append(HttpHeaders.Referrer, it) }
                 }
             }
             
             if (!response.status.isSuccess()) {
                 return@withContext DownloadResult.Error("Video download failed (HTTP ${response.status.value})")
+            }
+            val contentType = response.headers[HttpHeaders.ContentType]?.substringBefore(';')
+            if (referrer != null && contentType !in setOf("video/mp4", "application/octet-stream")) {
+                return@withContext DownloadResult.Error("Xiaohongshu did not return an MP4. Fetch the post again.")
             }
 
             response.bodyAsChannel().toInputStream().use { input ->
