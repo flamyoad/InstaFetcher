@@ -162,6 +162,15 @@ class DownloadWorker(
                             .build()
                     )
                 }
+                MediaResult.PreviewOnly -> {
+                    failureLog.record(sourceUrl, MediaResult.PreviewOnly.message)
+                    Result.success(
+                        Data.Builder()
+                            .putBoolean(KEY_RESULT_SUCCESS, false)
+                            .putString(KEY_RESULT_MESSAGE, MediaResult.PreviewOnly.message)
+                            .build()
+                    )
+                }
                 is MediaResult.Loading -> {
                     Result.retry()
                 }

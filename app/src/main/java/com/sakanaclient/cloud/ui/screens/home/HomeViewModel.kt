@@ -150,6 +150,10 @@ class HomeViewModel(
                         ) 
                     }
                 }
+                MediaResult.PreviewOnly -> {
+                    failureLog.record(url, MediaResult.PreviewOnly.message)
+                    _uiState.update { it.copy(isLoading = false, error = MediaResult.PreviewOnly.message) }
+                }
                 is MediaResult.Loading -> {
                     // Already handled above
                 }

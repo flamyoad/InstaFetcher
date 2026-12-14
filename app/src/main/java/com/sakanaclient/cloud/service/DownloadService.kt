@@ -98,6 +98,7 @@ class DownloadService : Service() {
     private var totalDownloads = 0
     private var completedDownloads = 0
     private var failedDownloads = 0
+    private var skippedDownloads = 0
     private var partialDownloads = 0
     
     private lateinit var notificationManager: NotificationManager
@@ -117,6 +118,7 @@ class DownloadService : Service() {
         FETCHING,
         DOWNLOADING,
         COMPLETED,
+        SKIPPED,
         FAILED
     }
     
@@ -209,6 +211,16 @@ class DownloadService : Service() {
                     updateTaskStatus(task, DownloadStatus.FAILED, result.message)
                     onDownloadFailed(task)
                 }
+                MediaResult.PreviewOnly -> {
+                    updateTaskStatus(task, DownloadStatus.SKIPPED, MediaResult.PreviewOnly.message)
+                    failureLog.record(task.url, task.message)
+                    showToast(task.message)
+                    activeDownloads.remove(task.id)
+                    skippedDownloads++
+                    showResultNotification(task)
+                    updateSummaryNotification()
+                    stopSelfIfDone()
+                }
                 is MediaResult.Loading -> {
                     updateTaskStatus(task, DownloadStatus.FAILED, "Media info unavailable")
                     onDownloadFailed(task)
@@ -226,12 +238,6 @@ class DownloadService : Service() {
     private suspend fun downloadMedia(task: DownloadTask, media: MediaPost) {
         updateTaskStatus(task, DownloadStatus.DOWNLOADING, "Downloading...")
         showDownloadNotification(task)
-        
-        // Track if we're downloading low-resolution content
-        val isLowRes = media.isLowResolution
-        if (isLowRes) {
-            Log.w(TAG, "Downloading low-resolution image for ${task.displayId} - embed may be disabled")
-        }
         
         when (media.mediaType) {
             MediaType.CAROUSEL -> {
@@ -276,7 +282,7 @@ class DownloadService : Service() {
                         "$successCount saved, $failCount failed"
                     }
                     updateTaskStatus(task, DownloadStatus.COMPLETED, message)
-                    onDownloadCompleted(task, isLowRes, partial = failCount > 0)
+                    onDownloadCompleted(task, partial = failCount > 0)
                 } else {
                     updateTaskStatus(task, DownloadStatus.FAILED, "Failed to download carousel")
                     onDownloadFailed(task, record = total == 0)
@@ -290,7 +296,7 @@ class DownloadService : Service() {
                     when (val downloadResult = downloadMediaUseCase.downloadVideo(videoUrl, filename)) {
                         is DownloadResult.Success -> {
                             updateTaskStatus(task, DownloadStatus.COMPLETED, "Video saved!")
-                            onDownloadCompleted(task, isLowRes)
+                            onDownloadCompleted(task)
                         }
                         is DownloadResult.Error -> {
                             updateTaskStatus(task, DownloadStatus.FAILED, downloadResult.message)
@@ -307,13 +313,8 @@ class DownloadService : Service() {
                 
                 when (val downloadResult = downloadMediaUseCase.downloadImage(media.displayUrl, filename)) {
                     is DownloadResult.Success -> {
-                        val message = if (isLowRes) {
-                            "Image saved (low-res only available)"
-                        } else {
-                            "Image saved!"
-                        }
-                        updateTaskStatus(task, DownloadStatus.COMPLETED, message)
-                        onDownloadCompleted(task, isLowRes)
+                        updateTaskStatus(task, DownloadStatus.COMPLETED, "Image saved!")
+                        onDownloadCompleted(task)
                     }
                     is DownloadResult.Error -> {
                         updateTaskStatus(task, DownloadStatus.FAILED, downloadResult.message)
@@ -331,24 +332,18 @@ class DownloadService : Service() {
     
     private fun onDownloadCompleted(
         task: DownloadTask,
-        isLowResolution: Boolean,
         partial: Boolean = false
     ) {
-        Log.d(TAG, "Download completed: ${task.displayId}, isLowRes: $isLowResolution")
+        Log.d(TAG, "Download completed: ${task.displayId}")
         activeDownloads.remove(task.id)
         if (partial) {
             partialDownloads++
         } else {
             completedDownloads++
         }
-        showCompletedNotification(task)
+        showResultNotification(task)
         
-        val toastMessage = when {
-            partial -> task.message
-            isLowResolution -> "Download completed (low-res: embed disabled for this post)"
-            else -> "Download completed!"
-        }
-        showToast(toastMessage)
+        showToast(if (partial) task.message else "Download completed!")
         updateSummaryNotification()
         stopSelfIfDone()
     }
@@ -377,6 +372,7 @@ class DownloadService : Service() {
             completedDownloads = 0
             failedDownloads = 0
             partialDownloads = 0
+            skippedDownloads = 0
         }
     }
 
@@ -390,6 +386,7 @@ class DownloadService : Service() {
         completedDownloads = 0
         failedDownloads = 0
         partialDownloads = 0
+        skippedDownloads = 0
     }
 
     override fun onDestroy() {
@@ -432,9 +429,10 @@ class DownloadService : Service() {
             PendingIntent.FLAG_IMMUTABLE
         )
         
+        val finishedCount = completedDownloads + failedDownloads + partialDownloads + skippedDownloads
         val progressText = when {
             totalDownloads == 0 -> "Preparing downloads..."
-            else -> "Downloading: ${completedDownloads + failedDownloads + partialDownloads}/$totalDownloads"
+            else -> "Downloading: $finishedCount/$totalDownloads"
         }
         
         return NotificationCompat.Builder(this, NOTIFICATION_CHANNEL_ID)
@@ -444,7 +442,7 @@ class DownloadService : Service() {
             .setOngoing(true)
             .setContentIntent(pendingIntent)
             .addAction(android.R.drawable.ic_delete, "Cancel All", cancelPendingIntent)
-            .setProgress(totalDownloads, completedDownloads + failedDownloads + partialDownloads, totalDownloads == 0)
+            .setProgress(totalDownloads, finishedCount, totalDownloads == 0)
             .setGroup("downloads")
             .setGroupSummary(true)
             .build()
@@ -474,11 +472,16 @@ class DownloadService : Service() {
         notificationManager.notify(task.id, notification)
     }
     
-    private fun showCompletedNotification(task: DownloadTask) {
+    private fun showResultNotification(task: DownloadTask) {
+        val icon = if (task.status == DownloadStatus.SKIPPED) {
+            android.R.drawable.stat_sys_warning
+        } else {
+            android.R.drawable.stat_sys_download_done
+        }
         val notification = NotificationCompat.Builder(this, NOTIFICATION_CHANNEL_ID)
             .setContentTitle("@${task.displayId}")
             .setContentText(task.message)
-            .setSmallIcon(android.R.drawable.stat_sys_download_done)
+            .setSmallIcon(icon)
             .setOngoing(false)
             .setAutoCancel(true)
             .setGroup("downloads")
@@ -514,6 +517,8 @@ class DownloadService : Service() {
     
     private fun showFinalSummaryNotification() {
         val message = when {
+            skippedDownloads == totalDownloads -> MediaResult.PreviewOnly.message
+            skippedDownloads > 0 -> "$completedDownloads completed, $partialDownloads partial, $skippedDownloads skipped, $failedDownloads failed"
             partialDownloads > 0 -> "$completedDownloads completed, $partialDownloads partial, $failedDownloads failed"
             failedDownloads == 0 && completedDownloads > 0 -> 
                 "All $completedDownloads downloads completed!"
@@ -527,8 +532,11 @@ class DownloadService : Service() {
             .setContentTitle("SakanaClient")
             .setContentText(message)
             .setSmallIcon(
-                if (failedDownloads == 0 && partialDownloads == 0) android.R.drawable.stat_sys_download_done
-                else android.R.drawable.stat_notify_error
+                when {
+                    failedDownloads > 0 || partialDownloads > 0 -> android.R.drawable.stat_notify_error
+                    skippedDownloads > 0 -> android.R.drawable.stat_sys_warning
+                    else -> android.R.drawable.stat_sys_download_done
+                }
             )
             .setOngoing(false)
             .setAutoCancel(true)

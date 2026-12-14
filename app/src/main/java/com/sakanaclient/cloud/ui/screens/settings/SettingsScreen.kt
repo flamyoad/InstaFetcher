@@ -216,7 +216,7 @@ fun SettingsScreen(
                 onClick = onDownloadFailuresClick,
                 modifier = Modifier.fillMaxWidth()
             ) {
-                Text("Download Failures")
+                Text("Download Failures & Warnings")
             }
 
             // Information card

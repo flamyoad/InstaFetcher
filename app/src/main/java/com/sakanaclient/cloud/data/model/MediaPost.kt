@@ -33,5 +33,8 @@ enum class MediaType {
 sealed class MediaResult {
     data class Success(val media: MediaPost) : MediaResult()
     data class Error(val message: String, val exception: Throwable? = null) : MediaResult()
+    data object PreviewOnly : MediaResult() {
+        const val message = "Skipped: Instagram returned only a low-resolution preview."
+    }
     data object Loading : MediaResult()
 }

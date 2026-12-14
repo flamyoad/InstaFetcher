@@ -44,7 +44,7 @@ fun DownloadFailuresScreen(
     Scaffold(
         topBar = {
             TopAppBar(
-                title = { Text("Download Failures") },
+                title = { Text("Download Failures & Warnings") },
                 navigationIcon = {
                     IconButton(onClick = onBackClick) {
                         Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
@@ -55,9 +55,9 @@ fun DownloadFailuresScreen(
     ) { padding ->
         val failures = result?.getOrNull()
         val status = when {
-            result == null -> "Loading failure log…"
-            failures == null -> "Could not load the failure log."
-            failures.isEmpty() -> "No download failures recorded."
+            result == null -> "Loading download log…"
+            failures == null -> "Could not load the download log."
+            failures.isEmpty() -> "No download failures or warnings recorded."
             else -> null
         }
         if (status != null) {

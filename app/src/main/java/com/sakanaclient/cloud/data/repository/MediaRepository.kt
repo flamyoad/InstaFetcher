@@ -1,12 +1,21 @@
 package com.sakanaclient.cloud.data.repository
 
 import android.util.Log
+import com.sakanaclient.cloud.data.model.InstagramMedia
 import com.sakanaclient.cloud.data.model.MediaResult
+import com.sakanaclient.cloud.data.model.MediaType
 import com.sakanaclient.cloud.data.remote.InstagramService
 import com.sakanaclient.cloud.util.InstagramUrlParser
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+
+internal fun InstagramMedia.asDownloadResult(): MediaResult =
+    if (isLowResolution && mediaType == MediaType.IMAGE && !isStory) {
+        MediaResult.PreviewOnly
+    } else {
+        MediaResult.Success(this)
+    }
 
 class MediaRepository(
     private val instagramService: InstagramService,
@@ -32,7 +41,7 @@ class MediaRepository(
                     ?: return@withContext MediaResult.Error("Invalid Instagram URL. Could not extract post ID.")
                 instagramService.fetchMedia(shortcode)
             }
-            MediaResult.Success(media)
+            media.asDownloadResult()
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -50,7 +59,7 @@ class MediaRepository(
     suspend fun fetchMediaByShortcode(shortcode: String): MediaResult = withContext(Dispatchers.IO) {
         try {
             val media = instagramService.fetchMedia(shortcode)
-            MediaResult.Success(media)
+            media.asDownloadResult()
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
