@@ -9,7 +9,6 @@
     <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE"
         android:maxSdkVersion="28"
         tools:ignore="ScopedStorage" />
-    <uses-permission android:name="android.permission.READ_MEDIA_IMAGES" />
     
     <!-- For foreground service notifications during download -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />

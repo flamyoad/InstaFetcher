@@ -11,6 +11,7 @@ import com.sakanaclient.cloud.data.local.InstagramCookieManager
 import com.sakanaclient.cloud.data.local.DownloadFailureLog
 import com.sakanaclient.cloud.data.local.DownloadPreferences
 import com.sakanaclient.cloud.data.local.XiaohongshuSession
+import com.sakanaclient.cloud.data.model.InstagramMedia
 import com.sakanaclient.cloud.data.model.MediaPost
 import com.sakanaclient.cloud.data.model.MediaResult
 import com.sakanaclient.cloud.data.model.MediaType
@@ -161,6 +162,10 @@ class HomeViewModel(
         }
     }
 
+    internal fun previewStory(media: InstagramMedia) {
+        _uiState.update { it.copy(media = media, mediaUrl = it.urlInput, error = null) }
+    }
+
     private fun downloadCurrentMedia(previewImage: Boolean = false) {
         val media = _uiState.value.media ?: return
         val imageUrl = if (previewImage) media.storyPreviewImageUrl ?: return else media.displayUrl
@@ -299,12 +304,7 @@ class HomeViewModel(
     }
 
     private fun hasStoragePermission(): Boolean {
-        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            ContextCompat.checkSelfPermission(
-                context,
-                Manifest.permission.READ_MEDIA_IMAGES
-            ) == PackageManager.PERMISSION_GRANTED
-        } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             // Scoped storage - no permission needed for app-created files
             true
         } else {

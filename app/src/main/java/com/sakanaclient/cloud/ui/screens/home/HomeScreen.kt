@@ -3,7 +3,6 @@ package com.sakanaclient.cloud.ui.screens.home
 import android.Manifest
 import android.app.Activity
 import android.content.Intent
-import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.*
@@ -25,6 +24,7 @@ import com.sakanaclient.cloud.ui.components.MediaPreviewCard
 import com.sakanaclient.cloud.ui.components.UrlInputField
 import com.sakanaclient.cloud.ui.login.InstagramLoginActivity
 import com.sakanaclient.cloud.ui.login.XiaohongshuLoginActivity
+import com.sakanaclient.cloud.util.InstagramUrlParser
 import org.koin.androidx.compose.koinViewModel
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -97,12 +97,7 @@ fun HomeScreen(
             confirmButton = {
                 TextButton(
                     onClick = {
-                        val permission = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                            Manifest.permission.READ_MEDIA_IMAGES
-                        } else {
-                            Manifest.permission.WRITE_EXTERNAL_STORAGE
-                        }
-                        permissionLauncher.launch(permission)
+                        permissionLauncher.launch(Manifest.permission.WRITE_EXTERNAL_STORAGE)
                     }
                 ) {
                     Text("Grant Permission")
@@ -203,6 +198,21 @@ fun HomeScreen(
                 error = uiState.error
             )
             
+            if (uiState.error != null && uiState.isLoggedIn) {
+                val story = remember(uiState.urlInput) { InstagramUrlParser().extractStoryInfo(uiState.urlInput) }
+                if (story != null) {
+                    var showViewer by remember(story) { mutableStateOf(false) }
+                    OutlinedButton(onClick = { showViewer = true }) {
+                        Text("Open Story in Instagram (counts as a view)")
+                    }
+                    if (showViewer) {
+                        StoryViewer(story.first, story.second, onMedia = viewModel::previewStory) {
+                            showViewer = false
+                        }
+                    }
+                }
+            }
+
             // Loading indicator
             if (uiState.isLoading) {
                 Box(

@@ -79,7 +79,9 @@ class InstagramService(
             throw IllegalStateException("Log in to Instagram to download a story")
         }
 
-        val story = fetchMediaViaApiV1(storyId, storyId, cookies)
+        val info = fetchApiV1("media/$storyId/info/", cookies)
+        val item = storyItem(info, storyId)
+        val story = parseMediaObject(item, storyId)
         val mediaUrl = if (story.mediaType == MediaType.VIDEO) story.videoUrl else story.displayUrl
         if (mediaUrl.isNullOrBlank()) {
             throw IllegalStateException("Instagram returned no downloadable media for this story")
@@ -140,10 +142,17 @@ class InstagramService(
         shortcode: String,
         cookies: InstagramCookieManager.InstagramCookies
     ): InstagramMedia {
-        val url = "https://i.instagram.com/api/v1/media/${mediaId}/info/"
-        
-        Log.d(TAG, "Fetching via API v1 for $shortcode (mediaId: $mediaId)")
-        
+        val response = fetchApiV1("media/$mediaId/info/", cookies)
+        val media = response["items"]?.jsonArray?.firstOrNull()?.jsonObject
+            ?: error("API v1 returned no items")
+        return parseMediaObject(media, shortcode)
+    }
+
+    private suspend fun fetchApiV1(
+        path: String,
+        cookies: InstagramCookieManager.InstagramCookies
+    ): JsonObject {
+        val url = "https://i.instagram.com/api/v1/$path"
         val response = authenticatedClient.get(url) {
             headers {
                 append(HttpHeaders.UserAgent, MOBILE_USER_AGENT)
@@ -165,6 +174,9 @@ class InstagramService(
         if (responseText.contains("login_required") || response.status.value == 401) {
             throw IllegalStateException("Session expired or login required")
         }
+        if (response.status.value == 403) {
+            error("Instagram denied access. Check your account in Instagram and sign back in.")
+        }
         if (response.status.value !in 200..299) {
             throw IllegalStateException("Instagram media is unavailable (HTTP ${response.status.value})")
         }
@@ -172,18 +184,9 @@ class InstagramService(
             throw IllegalStateException("API v1 returned HTML instead of JSON")
         }
         
-        val jsonElement = json.parseToJsonElement(responseText)
-        val jsonObj = jsonElement.jsonObject
-        
-        val items = jsonObj["items"]?.jsonArray
-        if (items.isNullOrEmpty()) {
-            throw IllegalStateException("API v1 returned no items")
-        }
-        
-        val media = items.first().jsonObject
-        return parseMediaObject(media, shortcode)
+        return json.parseToJsonElement(responseText).jsonObject
     }
-    
+
     /**
      * Convert Instagram shortcode to numeric media ID.
      * Instagram uses a base64-like encoding for shortcodes.
